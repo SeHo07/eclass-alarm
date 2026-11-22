@@ -1,0 +1,65 @@
+name: keeper
+# 상시 실행: 1분마다 check (명령어 즉시 응답, 마감 임박일 때만 로그인).
+# 약 5시간 반 돌고 나서 스스로 다음 실행을 띄운다 (GITHUB_TOKEN으로 workflow_dispatch 허용).
+# 체인이 끊기면 매시 예약 실행이 다시 살린다.
+on:
+  workflow_dispatch:
+  push:
+    branches: [keeper-start]
+  schedule:
+    - cron: "17 * * * *"
+
+concurrency:
+  group: keeper
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: 이미 도는 keeper가 있으면 종료
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/${{ github.repository }}/actions/workflows/keeper.yml/runs?status=in_progress" --jq '[.workflow_runs[] | select(.id != ${{ github.run_id }})] | length')
+          echo "running=$n" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.guard.outputs.running == '0'
+      - uses: actions/setup-python@v5
+        if: steps.guard.outputs.running == '0'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+        if: steps.guard.outputs.running == '0'
+      - uses: actions/cache/restore@v4
+        if: steps.guard.outputs.running == '0'
+        with:
+          path: state
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: state-
+      - name: loop
+        if: steps.guard.outputs.running == '0'
+        env:
+          ECLASS_ID: ${{ secrets.ECLASS_ID }}
+          ECLASS_PW: ${{ secrets.ECLASS_PW }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          LOOP_UNTIL_MIN: "325"
+        run: python keeper.py
+      - uses: actions/cache/save@v4
+        if: always() && steps.guard.outputs.running == '0'
+        with:
+          path: state
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: 다음 keeper 실행
+        if: always() && steps.guard.outputs.running == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run keeper.yml -R ${{ github.repository }} --ref main
