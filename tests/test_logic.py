@@ -273,3 +273,46 @@ def test_board_task_flow():
     # 제출 확인되면 알림 없음
     st["boards"]["tasks"]["b1-0"]["done"] = True
     assert main.due_alerts(main.board_items(st), {}, now) == []
+
+
+def test_login_failure_disables_retries(monkeypatch):
+    from eclass_alarm.eclass import CaptchaRequired
+
+    class Boom:
+        def __init__(self, *a):
+            pass
+
+        def collect(self):
+            raise CaptchaRequired("보안문자")
+
+        def logout(self):
+            pass
+
+    monkeypatch.setattr(main, "EclassClient", Boom)
+    monkeypatch.setenv("ECLASS_ID", "x")
+    monkeypatch.setenv("ECLASS_PW", "y")
+    st, tg = {}, FakeTG([])
+    assert main.collect(st, tg) is None and st["login_disabled"]
+    assert main.need_refresh({**st, "force_refresh": True}, 0) is None  # 더 이상 로그인 시도 안 함
+    st["requests"] = ["hw"]
+    main.process_requests(tg, st)
+    assert "멈춘 상태" in tg.sent[-1]
+    tg.ups = [{"update_id": 9, "message": {"chat": {"id": 1}, "text": "/relogin"}}]
+    main.handle_updates(tg, st, None, {})
+    assert "login_disabled" not in st and st["force_refresh"]
+
+
+def test_captcha_detected_before_post():
+    from eclass_alarm.eclass import EclassClient, CaptchaRequired
+
+    class R:
+        text = '<input type="text" name="captcha">'
+
+    cli = EclassClient("a", "b")
+    posted = []
+    cli.s.get = lambda *a, **k: R()
+    cli.s.post = lambda *a, **k: posted.append(1)
+    import pytest
+    with pytest.raises(CaptchaRequired):
+        cli.login()
+    assert not posted  # 비번을 보내지도 않음

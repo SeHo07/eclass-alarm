@@ -44,6 +44,10 @@ class LoginError(Exception):
     pass
 
 
+class CaptchaRequired(LoginError):
+    """로그인 폼에 보안문자가 있음 → 자동 로그인 시도 자체를 하지 않는다."""
+
+
 @dataclass
 class Item:
     cmid: str
@@ -268,7 +272,9 @@ class EclassClient:
         self.course_html: dict[str, str] = {}
 
     def login(self) -> None:
-        self.s.get(f"{BASE}/login/index.php", timeout=self.timeout)
+        page = self.s.get(f"{BASE}/login/index.php", timeout=self.timeout)
+        if 'name="captcha"' in page.text or "captcha_img" in page.text:
+            raise CaptchaRequired("로그인에 보안문자가 생겨서 자동 로그인을 중단했어")
         r = self.s.post(
             f"{BASE}/login/index.php",
             data={"username": self.username, "password": self.password},

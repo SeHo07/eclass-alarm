@@ -17,7 +17,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from eclass_alarm.eclass import KST, EclassClient, Item, LoginError
+from eclass_alarm.eclass import KST, CaptchaRequired, EclassClient, Item, LoginError
 from eclass_alarm.telegram import Telegram
 
 STATE_PATH = Path(os.environ.get("STATE_PATH", "state/state.json"))
@@ -155,6 +155,10 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
             for key in list(pending):
                 tg.edit(pending.pop(key)["msg"], "⏸ 일시정지로 알림 중단")
             tg.send(f"⏸ 마감 알림 일시정지: {when}\n주간 정리와 /list는 계속 동작해.")
+        elif text in ("/relogin",):
+            state.pop("login_disabled", None)
+            state["force_refresh"] = True
+            tg.send("🔄 자동 로그인 다시 시도할게 (실패하면 다시 멈춤)")
         elif text in ("/resume", "재개"):
             state.pop("paused_until", None)
             tg.send("▶️ 마감 알림 다시 켬")
@@ -256,6 +260,9 @@ def process_requests(tg: Telegram, state: dict) -> None:
     reqs = state.pop("requests", [])
     if not reqs:
         return
+    if state.get("login_disabled"):
+        tg.send(f"⛔ 자동 로그인이 멈춘 상태야: {esc(state['login_disabled'])}\n해결되면 /relogin")
+        return
     cli = None
     try:
         cli = EclassClient(os.environ["ECLASS_ID"], os.environ["ECLASS_PW"])
@@ -302,7 +309,13 @@ def collect(state: dict, tg: Telegram) -> list[Item] | None:
         items = fetch_items(cli, state, tg)
         state.pop("force_refresh", None)
         return items
-    except Exception as e:  # 로그인 실패 등은 6시간에 한 번만 알림
+    except LoginError as e:  # 로그인 실패는 재시도하지 않는다 (계정 잠김 방지)
+        print(f"login disabled: {e}", file=sys.stderr)
+        state["login_disabled"] = str(e)
+        tg.send(f"⛔ {esc(str(e))}\n계정 잠김을 막으려고 <b>자동 로그인을 멈췄어.</b> "
+                "로그인 문제가 해결되면 /relogin 을 보내줘.")
+        return None
+    except Exception as e:  # 그 외 수집 오류는 6시간에 한 번만 알림
         print(f"collect error: {type(e).__name__}: {e}", file=sys.stderr)
         last = state.get("last_error_notice", 0)
         if time.time() - last > 6 * 3600:
@@ -358,6 +371,8 @@ def cached_items(state: dict) -> list[Item] | None:
 
 def need_refresh(state: dict, now: float) -> str | None:
     """로그인이 필요한 이유를 반환. None이면 이번 실행은 로그인하지 않는다."""
+    if state.get("login_disabled"):
+        return None
     if state.get("force_refresh"):
         return "요청"
     items = cached_items(state)
