@@ -511,3 +511,16 @@ def test_first_board_scan_is_quiet():
     tg2 = FakeTG([])
     main.fetch_items(Cli(), st, tg2)  # 두 번째부터는 새 과제마다 알림
     assert len(tg2.sent) == 5
+
+
+def test_no_captcha_loop_right_after_login(monkeypatch):
+    _env(monkeypatch)
+    st, tg = {}, PhotoTG(["A1B2C"])
+    assert main.get_client(tg, st, urgent=True) is not None and tg.photos == 1
+    FakeCli.alive = False  # 세션이 바로 끊긴 상황
+    tg2 = PhotoTG(["A1B2C"])
+    assert main.get_client(tg2, st, urgent=True) is None and tg2.photos == 0  # 보안문자 다시 안 보냄
+    assert "세션 끊김" in st["errlog"][-1] and "MoodleSession" in st["errlog"][-1]
+    tg2.ups = [{"update_id": 1, "message": {"chat": {"id": 1}, "text": "/debug"}}]
+    main.handle_updates(tg2, st, None, {})
+    assert "최근 오류" in tg2.sent[-1] and "세션 끊김" in tg2.sent[-1]

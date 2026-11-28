@@ -55,6 +55,7 @@ COMMANDS = [
     ("pause", "알림 일시정지: /pause 3h, /pause 2d"),
     ("resume", "알림 다시 켜기"),
     ("relogin", "이클래스 다시 로그인"),
+    ("debug", "봇 상태·최근 오류 보기"),
 ]
 
 
@@ -72,6 +73,14 @@ def help_text() -> str:
 
 
 # ---------------------------------------------------------------- 상태
+
+def log_error(state: dict, msg: str) -> None:
+    """최근 오류를 상태에 남겨서 /debug 로 폰에서 볼 수 있게"""
+    print(msg, file=sys.stderr)
+    log = state.setdefault("errlog", [])
+    log.append(f"{datetime.now(KST):%m/%d %H:%M} {msg[:400]}")
+    state["errlog"] = log[-15:]
+
 
 def load_state() -> dict:
     try:
@@ -261,6 +270,14 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
                 cached.append(asdict(next(i for i in board_items(state) if i.cmid == key)))
                 state["items"] = sorted(cached, key=lambda d: d["deadline"])
                 tg.send(f"✅ 추가: {esc(t['course'])} · {esc(t['name'])} · {fmt_dt(t['deadline'])}\n지울 땐 <code>/del {key}</code>")
+        elif text in ("/debug", "로그"):
+            log = state.get("errlog", [])
+            info = [f"세션 저장: {'있음' if state.get('session') else '없음'}",
+                    f"마지막 로그인: {datetime.fromtimestamp(state['last_login_at'], KST):%m/%d %H:%M}" if state.get("last_login_at") else "마지막 로그인: 없음",
+                    f"마지막 확인: {datetime.fromtimestamp(state['fetched_at'], KST):%m/%d %H:%M}" if state.get("fetched_at") else "마지막 확인: 없음",
+                    f"자동 로그인: {'멈춤 - ' + state['login_disabled'] if state.get('login_disabled') else '정상'}"]
+            send_long(tg, "<b>🔧 상태</b>\n" + "\n".join(esc(x) for x in info) + "\n\n<b>최근 오류</b>\n"
+                      + ("\n".join(f"<code>{esc(l)}</code>" for l in log[-10:]) or "없음"))
         elif text.startswith("/date"):
             m = re.match(r"^/date\s+(\S+)\s+(.+)$", text)
             tasks = state.get("boards", {}).get("tasks", {})
@@ -400,7 +417,7 @@ def process_requests(tg: Telegram, state: dict) -> None:
             send_long(tg, att_text(cli.attendance(), items, now))
         save_session(state, cli)
     except Exception as e:
-        print(f"request error: {type(e).__name__}: {e}", file=sys.stderr)
+        log_error(state, f"request error: {type(e).__name__}: {e}")
         tg.send(f"⚠️ 이클래스 확인 실패: {esc(str(e))[:200]}")
 
 
@@ -482,6 +499,7 @@ def captcha_login(tg: Telegram, state: dict, cli: EclassClient) -> EclassClient 
                 tg.send("❌ 로그인 실패. 보안문자가 틀렸을 수 있어. 새 이미지 보낼게")
             continue
         save_session(state, cli)
+        state["last_login_at"] = time.time()
         state.pop("captcha_cooldown_until", None)
         tg.send("✅ 이클래스 로그인 완료. 세션은 최대한 오래 유지할게")
         return cli
@@ -499,6 +517,13 @@ def get_client(tg: Telegram, state: dict, urgent: bool) -> EclassClient | None:
     if cli.is_logged_in():
         return cli
     state.setdefault("session_dead", time.time())
+    since = time.time() - state.get("last_login_at", 0)
+    if since < 15 * 60:  # 방금 로그인했는데 세션이 안 붙음 → 보안문자 반복 대신 기록하고 쉼
+        names = sorted((load_session(state) or {}).keys())
+        log_error(state, f"로그인 {int(since)}초 만에 세션 끊김 (쿠키: {names})")
+        state["captcha_cooldown_until"] = time.time() + CAPTCHA_COOLDOWN
+        tg.send("⚠️ 로그인은 됐는데 세션이 바로 끊겼어. 30분 쉬었다가 다시 해볼게 (/debug 로 원인 확인)")
+        return None
     if time.time() < state.get("captcha_cooldown_until", 0):
         return None
     hour = datetime.now(KST).hour
@@ -523,7 +548,7 @@ def collect(state: dict, tg: Telegram, urgent: bool = True) -> list[Item] | None
                 "로그인 문제가 해결되면 /relogin 을 보내줘.")
         return None
     except Exception as e:  # 그 외 수집 오류는 6시간에 한 번만 알림
-        print(f"collect error: {type(e).__name__}: {e}", file=sys.stderr)
+        log_error(state, f"collect error: {type(e).__name__}: {e}")
         last = state.get("last_error_notice", 0)
         if time.time() - last > 6 * 3600:
             tg.send(f"⚠️ 이클래스 수집 오류: {esc(str(e))[:300]}\n이 상태면 알림이 안 가니까 확인해줘.")
@@ -660,7 +685,7 @@ def fetch_items(cli: EclassClient, state: dict, tg: Telegram) -> list[Item]:
             else:
                 tg.send(propose_text(t), buttons=[[("❌ 과제 아님 (빼기)", f"bign:{key}")]])
     except Exception as e:  # 게시판 쪽 오류가 기본 알림을 막지 않게
-        print(f"board scan error: {type(e).__name__}: {e}", file=sys.stderr)
+        log_error(state, f"board scan error: {type(e).__name__}: {e}")
     items = sorted(items + board_items(state), key=lambda i: i.deadline)
     state["items"] = [asdict(i) for i in items]
     state["fetched_at"] = time.time()

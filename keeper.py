@@ -41,8 +41,9 @@ def step(fn):
     state = main.load_state()
     try:
         fn(state)
-    except Exception:
+    except Exception as e:
         traceback.print_exc()
+        main.log_error(state, f"{type(e).__name__}: {e}")
     finally:
         main.save_state(state)
     return state
