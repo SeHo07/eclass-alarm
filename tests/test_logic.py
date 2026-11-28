@@ -474,3 +474,17 @@ def test_task_cards_and_restore():
     tg.ups = [_cb(4, "badd:b7-u")]
     main.handle_updates(tg, st, None, {})
     assert st["boards"]["tasks"]["b7-u"]["status"] == "undated"
+
+
+def test_remind_day_before_once():
+    now = 1_800_000_000
+    items = [_item("a", 20 * 3600, now=now), _item("b", 2 * 3600, now=now),  # b는 3시간 안 → 알림 담당
+             _item("c", 30 * 3600, now=now), _item("d", 10 * 3600, done=True, now=now)]
+    st, tg = {}, FakeTG([])
+    main.remind_day_before(tg, st, items, now)
+    assert len(tg.sent) == 1 and "na" in tg.sent[0] and "nb" not in tg.sent[0] and "nc" not in tg.sent[0] and "nd" not in tg.sent[0]
+    main.remind_day_before(tg, st, items, now + 60)  # 1분 뒤 다시 안 보냄
+    assert len(tg.sent) == 1
+    items[0].deadline += 3600  # 마감이 바뀌면 다시
+    main.remind_day_before(tg, st, items, now + 120)
+    assert len(tg.sent) == 2

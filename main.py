@@ -63,6 +63,7 @@ def help_text() -> str:
     lines += [f"/{c} — {esc(d)}" for c, d in COMMANDS]
     lines += ["",
               "<b>자동으로 하는 것</b>",
+              "• 마감 하루 전 리마인드 1번 (반복 없음)",
               "• 과제·동영상·퀴즈·게시판 과제 마감 3시간/1시간 전 반복 알림 → [확인]으로 끄기",
               "• '확인'이라고 보내면 울리는 알림 전부 정지",
               "• 날짜 모르는 과제는 [📅 날짜 정하기] 버튼 또는 그 메시지에 <i>답장</i>으로 12/6 18:00",
@@ -696,6 +697,26 @@ def due_alerts(items: list[Item], acked: dict, now: float) -> list[tuple[Item, i
     return out
 
 
+REMIND_BEFORE = 24 * 3600
+
+
+def remind_day_before(tg: Telegram, state: dict, items: list[Item], now: float) -> None:
+    """마감 하루 전 리마인드: 항목당 한 번만, 반복·확인 버튼 없음 (로그인 없이 캐시 기준)"""
+    sent = state.setdefault("reminded", {})
+    due = [i for i in items if not i.done and WINDOWS[-1][1] < i.deadline - now <= REMIND_BEFORE
+           and sent.get(i.cmid) != i.deadline]
+    if not due:
+        return
+    lines = ["<b>📅 내일 마감 리마인드</b>"]
+    for i in sorted(due, key=lambda i: i.deadline):
+        lines.append(f"⬜ {fmt_dt(i.deadline)} [{i.label}] {esc(i.course)} · {esc(i.name)} ({fmt_left(i.deadline, now)} 남음)")
+        sent[i.cmid] = i.deadline  # 마감이 바뀌면 다시 리마인드
+    lines.append("\n3시간 전부터는 [확인] 누를 때까지 알림이 와")
+    tg.send("\n".join(lines))
+    cutoff = now - 3 * 86400
+    state["reminded"] = {k: v for k, v in sent.items() if v > cutoff}
+
+
 def run_check(tg: Telegram, state: dict) -> None:
     pending: dict[str, dict] = {}
     handle_updates(tg, state, cached_items(state), pending)  # 명령어는 로그인 없이 캐시로 응답
@@ -704,6 +725,7 @@ def run_check(tg: Telegram, state: dict) -> None:
     if is_paused(state, now) and not state.get("force_refresh"):
         print("paused")
         return
+    remind_day_before(tg, state, cached_items(state) or [], now)
     reason = need_refresh(state, now)
     if reason is None:
         print("skip: 마감 임박 항목 없음, 로그인 안 함")
