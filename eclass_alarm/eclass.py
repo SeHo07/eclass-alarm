@@ -463,7 +463,7 @@ class EclassClient:
                         key = f"b{row['bwid']}-{n}"
                         if key in tasks:
                             continue
-                        tasks[key] = {**base, "deadline": c["deadline"], "snippet": c["snippet"], "status": "pending"}
+                        tasks[key] = {**base, "deadline": c["deadline"], "snippet": c["snippet"], "status": "added"}
                         new.append(key)
                     if task_like and not found and row["date"] >= datetime.fromtimestamp(now - 14 * 86400, KST).strftime("%Y-%m-%d"):
                         key = f"b{row['bwid']}-u"

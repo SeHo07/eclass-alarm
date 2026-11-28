@@ -129,8 +129,10 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
                     added = data.startswith("badd:")
                     t["status"] = "added" if added else "ignored"
                     tg.answer_callback(cb["id"], "추가함" if added else "무시함")
+                    if not added:
+                        state["items"] = [d for d in state.get("items", []) if d.get("cmid") != key]
                     tg.edit(cb["message"]["message_id"],
-                            ("✅ 일정 추가: " if added else "❌ 무시: ") + esc(t["course"]) + " · " + esc(t["name"])
+                            ("✅ 일정 추가: " if added else "❌ 뺐음: ") + esc(t["course"]) + " · " + esc(t["name"])
                             + (f" ({fmt_dt(t['deadline'])})" if added else ""))
                     if added:  # 캐시 목록에도 바로 반영
                         cached = [d for d in state.get("items", []) if d.get("cmid") != key]
@@ -458,20 +460,21 @@ def collect(state: dict, tg: Telegram, urgent: bool = True) -> list[Item] | None
 def board_items(state: dict) -> list[Item]:
     out = []
     for key, t in state.get("boards", {}).get("tasks", {}).items():
-        if t.get("status") == "added":
+        if t.get("status") in ("added", "pending"):  # 예전 확인 대기 항목도 자동 포함
             out.append(Item(cmid=key, course=t["course"], type="board", name=t["name"],
                             deadline=t["deadline"], done=bool(t.get("done")), url=t["url"]))
     return out
 
 
 def propose_text(t: dict) -> str:
-    return (f"<b>🔎 게시판에서 과제 발견</b>\n"
+    return (f"<b>📌 게시판 과제 자동 추가</b>\n"
             f"📚 {esc(t['course'])}\n"
             f"📝 {esc(t['name'])}\n"
             f"🕐 {fmt_dt(t['deadline'])} 마감\n"
             f"💬 …{esc(t['snippet'])}\n"
             f"<a href=\"{esc(t['url'])}\">공지 보기</a>\n"
-            f"일정에 추가하면 마감 알림이 오고, 질의응답 게시판에 네 글이 올라오면 제출로 처리돼.")
+            f"마감 3시간·1시간 전에 알림이 가고, 질의응답 게시판에 네 글이 올라오면 제출로 처리돼.\n"
+            f"과제가 아니면 아래 버튼으로 빼줘.")
 
 
 def undated_text(t: dict) -> str:
@@ -508,7 +511,7 @@ def fetch_items(cli: EclassClient, state: dict, tg: Telegram) -> list[Item]:
             if t["status"] == "undated":
                 tg.send(undated_text(t))
             else:
-                tg.send(propose_text(t), buttons=[[("✅ 일정 추가", f"badd:{key}"), ("❌ 무시", f"bign:{key}")]])
+                tg.send(propose_text(t), buttons=[[("❌ 과제 아님 (빼기)", f"bign:{key}")]])
     except Exception as e:  # 게시판 쪽 오류가 기본 알림을 막지 않게
         print(f"board scan error: {type(e).__name__}: {e}", file=sys.stderr)
     items = sorted(items + board_items(state), key=lambda i: i.deadline)

@@ -255,24 +255,24 @@ def test_board_task_flow():
             bstate.setdefault("tasks", {})["b1-0"] = {
                 "course": "불교와인간", "cid": "59515", "name": "중간보고서 관련 공지", "deadline": int(now + 2 * 3600),
                 "snippet": "4. 기한: 11월 22일(일) 24:00까지", "posted": int(now - 86400), "keywords": ["중간보고"],
-                "status": "pending", "done": False, "url": "https://eclass.dongguk.edu/x"}
+                "status": "added", "done": False, "url": "https://eclass.dongguk.edu/x"}
             return ["b1-0"]
 
     st = {}
     tg = FakeTG([])
     items = main.fetch_items(FakeCli(), st, tg)
-    assert items == [] and "게시판에서 과제 발견" in tg.sent[0]
-    # 추가 버튼 → 일정에 들어가고 알림 대상이 됨
-    tg.ups = [{"update_id": 5, "callback_query": {"id": "c", "data": "badd:b1-0",
-                                                 "message": {"message_id": 1, "chat": {"id": 1}}}}]
-    main.handle_updates(tg, st, [], {})
-    assert st["boards"]["tasks"]["b1-0"]["status"] == "added"
+    assert "자동 추가" in tg.sent[0] and [i.cmid for i in items] == ["b1-0"]  # 바로 일정에 들어감
     assert [d["cmid"] for d in st["items"]] == ["b1-0"]
     its = main.board_items(st)
     assert [(i.cmid, lvl) for i, lvl, _ in main.due_alerts(its, {}, now)] == [("b1-0", 1)]
     # 제출 확인되면 알림 없음
     st["boards"]["tasks"]["b1-0"]["done"] = True
     assert main.due_alerts(main.board_items(st), {}, now) == []
+    # 빼기 버튼 → 일정에서 제거
+    tg.ups = [{"update_id": 6, "callback_query": {"id": "c", "data": "bign:b1-0",
+                                                 "message": {"message_id": 1, "chat": {"id": 1}}}}]
+    main.handle_updates(tg, st, [], {})
+    assert st["boards"]["tasks"]["b1-0"]["status"] == "ignored" and st["items"] == []
 
 
 class FakeCli:
