@@ -45,7 +45,8 @@ COMMANDS = [
     ("week", "이번 주 일정 전체"),
     ("hw", "과제 현황 (이클래스 직접 확인)"),
     ("att", "동영상 출석 현황"),
-    ("tasks", "게시판·직접추가 과제 (날짜 지정/삭제)"),
+    ("tasks", "게시판 과제 다시 불러오기 (날짜 지정·빼기 버튼)"),
+    ("removed", "뺀 과제 보기·되돌리기"),
     ("boards", "최근 공지·자료실 판독 결과"),
     ("add", "직접 추가: /add 과목 과제명 12/6 23:59"),
     ("date", "날짜 지정: /date 키 12/6 23:59"),
@@ -189,14 +190,14 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
                 t = state.get("boards", {}).get("tasks", {}).get(key)
                 if t:
                     added = data.startswith("badd:")
-                    t["status"] = "added" if added else "ignored"
+                    t["status"] = ("added" if t.get("deadline") else "undated") if added else "ignored"
                     tg.answer_callback(cb["id"], "추가함" if added else "무시함")
                     if not added:
                         state["items"] = [d for d in state.get("items", []) if d.get("cmid") != key]
                     tg.edit(cb["message"]["message_id"],
-                            ("✅ 일정 추가: " if added else "❌ 뺐음: ") + esc(t["course"]) + " · " + esc(t["name"])
-                            + (f" ({fmt_dt(t['deadline'])})" if added else ""))
-                    if added:  # 캐시 목록에도 바로 반영
+                            ("↩ 되돌림: " if added else "❌ 뺐음 (되돌리기: /removed): ") + esc(t["course"]) + " · " + esc(t["name"])
+                            + (f" ({fmt_dt(t['deadline'])})" if added and t["deadline"] else ""))
+                    if added and t["status"] == "added":  # 캐시 목록에도 바로 반영
                         cached = [d for d in state.get("items", []) if d.get("cmid") != key]
                         cached.append(asdict(next(i for i in board_items(state) if i.cmid == key)))
                         state["items"] = sorted(cached, key=lambda d: d["deadline"])
@@ -277,17 +278,8 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
                 tg.send(f"🗑 삭제: {esc(tasks[key]['name'])}")
             else:
                 tg.send("그런 항목이 없어. /tasks 로 목록 확인")
-        elif text in ("/tasks", "게시판과제"):
-            tasks = state.get("boards", {}).get("tasks", {})
-            rows = [f"{'✅' if t.get('done') else '⬜'} <code>{k}</code> {esc(t['course'])} · {esc(t['name'])} · "
-                    f"{fmt_dt(t['deadline']) if t['deadline'] else '날짜 없음'} [{t['status']}]"
-                    for k, t in sorted(tasks.items(), key=lambda kv: kv[1]["deadline"])
-                    if t["status"] != "ignored" and (t["deadline"] == 0 or t["deadline"] > now - 7 * 86400)]
-            send_long(tg, "<b>📌 게시판·직접추가 과제</b>\n" + ("\n".join(rows) or "없음"))
-            for t in undated_tasks(state, now):  # 날짜 모름은 버튼 달아서 따로
-                mid = tg.send(f"❓ {esc(t['course'])} · {esc(t['name'])} — 날짜 모름",
-                              buttons=[[("📅 날짜 정하기", f"dpick:{t['key']}"), ("❌ 빼기", f"bign:{t['key']}")]])
-                state.setdefault("date_msgs", {})[str(mid)] = t["key"]
+        elif text in ("/tasks", "게시판과제", "/removed", "뺀과제"):
+            send_task_cards(tg, state, now, removed=text in ("/removed", "뺀과제"))
         elif text in ("/boards", "공지"):
             log = state.get("boards", {}).get("log", [])
             rows = [f"• {esc(l['date'][5:])} {esc(l['course'])} [{esc(l['board'])}] "
@@ -575,6 +567,33 @@ def set_task_date(state: dict, key: str, ts: int) -> dict | None:
     cached.append(asdict(next(i for i in board_items(state) if i.cmid == key)))
     state["items"] = sorted(cached, key=lambda d: d["deadline"])
     return task
+
+
+def task_buttons(key: str, t: dict) -> list[list[tuple[str, str]]]:
+    if t["status"] == "ignored":
+        return [[("↩ 되돌리기", f"badd:{key}")]]
+    return [[("📅 날짜 " + ("변경" if t.get("deadline") else "정하기"), f"dpick:{key}"),
+             ("❌ 과제 아님 (빼기)", f"bign:{key}")]]
+
+
+def send_task_cards(tg: Telegram, state: dict, now: float, removed: bool = False) -> None:
+    """게시판·직접추가 과제를 하나씩 버튼 달아서 다시 보냄 (예전 메시지 버튼이 안 될 때)"""
+    tasks = state.get("boards", {}).get("tasks", {})
+    recent = lambda t: (t["deadline"] == 0 and t.get("posted", 0) > now - 30 * 86400) or t["deadline"] > now - 7 * 86400
+    pick = [(k, t) for k, t in tasks.items() if recent(t) and (t["status"] == "ignored") == removed]
+    pick.sort(key=lambda kv: kv[1]["deadline"] or 9e12)
+    if not pick:
+        tg.send("뺀 과제 없음" if removed else "게시판·직접추가 과제 없음 (뺀 것: /removed)")
+        return
+    tg.send(f"<b>{'🗑 뺀 과제' if removed else '📌 게시판·직접추가 과제'} {len(pick)}개</b>"
+            + ("" if removed else "\n버튼으로 날짜 지정/변경, 과제 아니면 빼기. 뺀 건 /removed 에서 되돌릴 수 있어"))
+    for k, t in pick:
+        when = fmt_dt(t["deadline"]) if t["deadline"] else "❓ 날짜 모름"
+        mark = "✅ 제출 확인됨" if t.get("done") else ""
+        mid = tg.send(f"{'🗑' if removed else '📌'} <b>{esc(t['course'])}</b> · {esc(t['name'])}\n"
+                      f"🕐 {when} {mark}\n<a href=\"{esc(t['url'])}\">공지 보기</a>",
+                      buttons=task_buttons(k, t))
+        state.setdefault("date_msgs", {})[str(mid)] = k
 
 
 def day_picker(key: str, now: float, days: int = 21) -> list[list[tuple[str, str]]]:

@@ -452,3 +452,25 @@ def test_date_by_reply_and_help():
     main.handle_updates(tg, st, None, {})
     assert "/tasks" in tg.sent[-1] and "/relogin" in tg.sent[-1]
     assert all(c.islower() and len(c) <= 32 for c, _ in main.COMMANDS)
+
+
+def test_task_cards_and_restore():
+    now = main.time.time()
+    st = _undated_state(now)
+    st["boards"]["tasks"]["b8-0"] = {"course": "불교와인간", "cid": "2", "name": "기말", "posted": int(now - 3600),
+                                     "keywords": [], "done": False, "url": "u", "deadline": int(now + 86400),
+                                     "snippet": "", "status": "added"}
+    tg = FakeTG([{"update_id": 1, "message": {"chat": {"id": 1}, "text": "/tasks"}}])
+    main.handle_updates(tg, st, None, {})
+    assert "2개" in tg.sent[0] and len(tg.sent) == 3  # 헤더 + 카드 2장 (날짜 있는 것, 날짜 모름)
+    assert set(st["date_msgs"].values()) == {"b7-u", "b8-0"}  # 카드에 답장으로도 날짜 지정 가능
+    # 빼기 → /removed 에서 되돌리기 (날짜 없던 건 다시 '날짜 모름')
+    tg.ups = [_cb(2, "bign:b7-u")]
+    main.handle_updates(tg, st, None, {})
+    assert st["boards"]["tasks"]["b7-u"]["status"] == "ignored"
+    tg.ups = [{"update_id": 3, "message": {"chat": {"id": 1}, "text": "/removed"}}]
+    main.handle_updates(tg, st, None, {})
+    assert "뺀 과제 1개" in tg.sent[-2]
+    tg.ups = [_cb(4, "badd:b7-u")]
+    main.handle_updates(tg, st, None, {})
+    assert st["boards"]["tasks"]["b7-u"]["status"] == "undated"
