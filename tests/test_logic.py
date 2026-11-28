@@ -389,4 +389,19 @@ def test_manual_add_and_undated():
     main.handle_updates(tg, st, None, {})
     assert st["items"] == [] and st["boards"]["tasks"][key]["status"] == "ignored"
     txt = main.undated_text({"course": "생물학개론", "name": "사진 과제", "url": "u", "ocr": True})
-    assert "사진 공지" in txt and "/add 생물학개론" in txt
+    assert "사진 공지" in txt and "날짜 모름" in txt
+
+
+def test_undated_listed_and_date_command():
+    now = main.time.time()
+    st = {"boards": {"tasks": {"b9-u": {
+        "course": "생물학개론", "cid": "1", "name": "사진 과제 공지", "posted": int(now - 86400), "keywords": [],
+        "done": False, "url": "https://e/x", "deadline": 0, "snippet": "", "status": "undated"}}}, "items": []}
+    txt = main.list_text([], now, undated=main.undated_tasks(st, now))
+    assert "❓ 날짜 모름" in txt and "사진 과제 공지" in txt and "b9-u" in txt
+    assert "날짜 모름 1개" in main.hw_text({}, now, st)
+    tg = FakeTG([{"update_id": 1, "message": {"chat": {"id": 1}, "text": "/date b9-u 12/30 18:00"}}])
+    main.handle_updates(tg, st, None, {})
+    t = st["boards"]["tasks"]["b9-u"]
+    assert t["status"] == "added" and t["deadline"] > now and st["items"][0]["cmid"] == "b9-u"
+    assert main.undated_tasks(st, now) == []

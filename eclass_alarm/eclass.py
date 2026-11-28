@@ -465,17 +465,18 @@ class EclassClient:
                             continue
                         tasks[key] = {**base, "deadline": c["deadline"], "snippet": c["snippet"], "status": "added"}
                         new.append(key)
-                    if task_like and not found and row["date"] >= datetime.fromtimestamp(now - 14 * 86400, KST).strftime("%Y-%m-%d"):
+                    if task_like and not found and row["date"] >= datetime.fromtimestamp(now - 30 * 86400, KST).strftime("%Y-%m-%d"):
                         key = f"b{row['bwid']}-u"
-                        if key not in tasks:  # 최근 2주 과제 글인데 마감을 못 읽음 → 직접 확인 요청
+                        if key not in tasks:  # 최근 30일 과제 글인데 마감을 못 읽음 → 날짜 모름으로 목록에 추가
                             tasks[key] = {**base, "deadline": 0, "snippet": "", "status": "undated"}
                             new.append(key)
                     result = (f"마감 {len(found)}개" if found else ("과제 같은데 날짜 못 읽음" if task_like else "과제 아님"))
                     log.append({"course": cname, "board": bname, "title": art["title"] or row["title"],
                                 "date": row["date"], "result": result + (" (사진 OCR)" if ocr_used else ""), "url": url})
             # 제출 확인: 이 과목에 추적 중인 게시판 과제가 있으면 질의응답에서 내 글 찾기
-            active = [t for t in tasks.values() if t["cid"] == cid and t["status"] in ("pending", "added")
-                      and t["deadline"] > now - 7 * 86400]
+            active = [t for t in tasks.values() if t["cid"] == cid and (
+                (t["status"] in ("pending", "added") and t["deadline"] > now - 7 * 86400)
+                or (t["status"] == "undated" and t.get("keywords") and t["posted"] > now - 30 * 86400))]
             if not active or not name:
                 continue
             oldest = datetime.fromtimestamp(min(t["posted"] for t in active), KST).strftime("%Y-%m-%d")
