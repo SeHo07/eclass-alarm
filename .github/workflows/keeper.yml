@@ -1,13 +1,11 @@
 name: keeper
 # 상시 실행: 1분마다 check (명령어 즉시 응답, 마감 임박일 때만 로그인).
 # 약 5시간 반 돌고 나서 스스로 다음 실행을 띄운다 (GITHUB_TOKEN으로 workflow_dispatch 허용).
-# 체인이 끊기면 매시 예약 실행이 다시 살린다.
+# (2026-11-28 오라클 서버로 이전하면서 예약 실행 제거, 수동 실행만 남김)
 on:
   workflow_dispatch:
   push:
     branches: [keeper-start]
-  schedule:
-    - cron: "17 * * * *"
 
 concurrency:
   group: keeper
