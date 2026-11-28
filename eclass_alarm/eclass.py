@@ -271,6 +271,52 @@ class EclassClient:
         self.main_html = ""
         self.course_html: dict[str, str] = {}
 
+    # ------------------------------------------------------------ 세션 유지 / 사람이 푸는 보안문자 로그인
+    def load_cookies(self, cookies: dict | None) -> None:
+        for k, v in (cookies or {}).items():
+            self.s.cookies.set(k, v, domain="eclass.dongguk.edu")
+
+    def export_cookies(self) -> dict:
+        return {c.name: c.value for c in self.s.cookies if "dongguk" in (c.domain or "")}
+
+    def is_logged_in(self) -> bool:
+        r = self.s.get(f"{BASE}/", timeout=self.timeout)
+        m = re.search(r'"sesskey":"(\w+)"', r.text)
+        if m and 'name="password"' not in r.text:
+            self.sesskey, self.main_html = m.group(1), r.text
+            return True
+        self.sesskey = None
+        return False
+
+    def start_login(self) -> bytes | None:
+        """로그인 폼을 열고 보안문자 이미지를 받아온다 (없으면 None)."""
+        page = self.s.get(f"{BASE}/login/index.php", timeout=self.timeout).text
+        m = re.search(r'src="([^"]*captcha_img\.php[^"]*)"', page)
+        if not m and 'name="captcha"' not in page:
+            return None
+        src = (m.group(1) if m else f"{BASE}/login/captcha_img.php").replace("&amp;", "&")
+        if src.startswith("/"):
+            src = BASE + src
+        return self.s.get(src, timeout=self.timeout).content
+
+    def finish_login(self, captcha: str | None) -> None:
+        data = {"username": self.username, "password": self.password}
+        if captcha is not None:
+            data["captcha"] = captcha.strip()
+        self.s.post(f"{BASE}/login/index.php", data=data, timeout=self.timeout)
+        if not self.is_logged_in():
+            raise LoginError("로그인 실패 (보안문자 또는 아이디/비번 확인)")
+
+    def touch(self) -> bool:
+        """세션 연장. 살아 있으면 True."""
+        try:
+            if not self.sesskey and not self.is_logged_in():
+                return False
+            self._ajax("core_session_touch", {})
+            return True
+        except Exception:
+            return self.is_logged_in()
+
     def login(self) -> None:
         page = self.s.get(f"{BASE}/login/index.php", timeout=self.timeout)
         if 'name="captcha"' in page.text or "captcha_img" in page.text:
@@ -310,7 +356,7 @@ class EclassClient:
         return res["data"]
 
     def courses(self) -> dict[str, str]:
-        if not self.sesskey:
+        if not self.sesskey and not self.is_logged_in():
             self.login()
         return parse_courses(self.main_html)
 

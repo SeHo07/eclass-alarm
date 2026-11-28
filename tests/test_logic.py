@@ -172,7 +172,7 @@ def test_need_refresh():
 def test_run_check_skips_login(monkeypatch):
     from dataclasses import asdict
     called = []
-    monkeypatch.setattr(main, "collect", lambda st, tg: called.append(1) or [])
+    monkeypatch.setattr(main, "collect", lambda st, tg, **k: called.append(1) or [])
     now = main.time.time()
     st = {"fetched_at": now, "items": [asdict(_item("a", 10 * 3600, now=int(now)))]}
     main.run_check(FakeTG([]), st)
@@ -275,31 +275,86 @@ def test_board_task_flow():
     assert main.due_alerts(main.board_items(st), {}, now) == []
 
 
-def test_login_failure_disables_retries(monkeypatch):
-    from eclass_alarm.eclass import CaptchaRequired
+class FakeCli:
+    """보안문자 로그인 흐름 테스트용 가짜 클라이언트"""
+    alive = False
+    answers = []
 
-    class Boom:
-        def __init__(self, *a):
-            pass
+    def __init__(self, *a):
+        self.cookies = {}
 
-        def collect(self):
-            raise CaptchaRequired("보안문자")
+    def load_cookies(self, c):
+        self.cookies = c or {}
 
-        def logout(self):
-            pass
+    def export_cookies(self):
+        return {"MoodleSession": "abc"}
 
-    monkeypatch.setattr(main, "EclassClient", Boom)
+    def is_logged_in(self):
+        return FakeCli.alive
+
+    def start_login(self):
+        return b"PNG"
+
+    def finish_login(self, cap):
+        FakeCli.answers.append(cap)
+        if cap != "A1B2C":
+            raise main.LoginError("틀림")
+        FakeCli.alive = True
+
+
+class PhotoTG(FakeTG):
+    def __init__(self, replies):
+        super().__init__([])
+        self.replies, self.photos = list(replies), 0
+
+    def send_photo(self, img, caption, buttons=None):
+        self.photos += 1
+        if self.replies:  # 사진을 받은 뒤 사람이 답장
+            self.ups = [{"update_id": 100 + self.photos, "message": {"chat": {"id": 1}, "text": self.replies.pop(0)}}]
+        return 1
+
+
+def _env(monkeypatch):
+    monkeypatch.setattr(main, "EclassClient", FakeCli)
     monkeypatch.setenv("ECLASS_ID", "x")
     monkeypatch.setenv("ECLASS_PW", "y")
-    st, tg = {}, FakeTG([])
-    assert main.collect(st, tg) is None and st["login_disabled"]
-    assert main.need_refresh({**st, "force_refresh": True}, 0) is None  # 더 이상 로그인 시도 안 함
+    monkeypatch.setenv("TG_BOT_TOKEN", "t")
+    FakeCli.alive, FakeCli.answers = False, []
+
+
+def test_captcha_relay_login(monkeypatch):
+    _env(monkeypatch)
+    st, tg = {}, PhotoTG(["wrong", "A1B2C"])
+    cli = main.get_client(tg, st, urgent=True)
+    assert cli is not None and FakeCli.answers == ["wrong", "A1B2C"] and tg.photos == 2
+    assert main.load_session(st) == {"MoodleSession": "abc"} and "abc" not in st["session"]  # 암호화 저장
+    # 세션 살아 있으면 다시 안 물어봄
+    tg2 = PhotoTG([])
+    assert main.get_client(tg2, st, urgent=True) is not None and tg2.photos == 0
+
+
+def test_captcha_three_failures_disable(monkeypatch):
+    _env(monkeypatch)
+    st, tg = {}, PhotoTG(["xx1", "xx2", "xx3"])
+    assert main.get_client(tg, st, urgent=True) is None
+    assert "3회 실패" in st["login_disabled"] and len(FakeCli.answers) == 3
+    assert main.need_refresh({**st, "force_refresh": True}, 0) is None
     st["requests"] = ["hw"]
     main.process_requests(tg, st)
     assert "멈춘 상태" in tg.sent[-1]
     tg.ups = [{"update_id": 9, "message": {"chat": {"id": 1}, "text": "/relogin"}}]
     main.handle_updates(tg, st, None, {})
     assert "login_disabled" not in st and st["force_refresh"]
+
+
+def test_captcha_timeout_cooldown(monkeypatch):
+    _env(monkeypatch)
+    monkeypatch.setattr(main, "CAPTCHA_WAIT", 0)
+    st, tg = {}, PhotoTG([])
+    assert main.get_client(tg, st, urgent=True) is None
+    assert st["captcha_cooldown_until"] > main.time.time() and "30분 뒤" in tg.sent[-1]
+    tg3 = PhotoTG([])
+    assert main.get_client(tg3, st, urgent=True) is None and tg3.photos == 0  # 쿨다운 중엔 안 물어봄
 
 
 def test_captcha_detected_before_post():

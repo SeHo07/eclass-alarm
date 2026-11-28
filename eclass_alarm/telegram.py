@@ -32,6 +32,18 @@ class Telegram:
             }
         return self._call("sendMessage", **params)["message_id"]
 
+    def send_photo(self, image: bytes, caption: str, buttons: list[list[tuple[str, str]]] | None = None) -> int:
+        data = {"chat_id": self.chat_id, "caption": caption, "parse_mode": "HTML"}
+        if buttons:
+            data["reply_markup"] = json.dumps(
+                {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]})
+        r = requests.post(f"{self.base}/sendPhoto", data=data,
+                          files={"photo": ("captcha.png", image)}, timeout=self.timeout + 30)
+        res = r.json()
+        if not res.get("ok"):
+            raise RuntimeError(f"telegram sendPhoto 실패: {res.get('description')}")
+        return res["result"]["message_id"]
+
     def delete(self, message_id: int) -> None:
         try:
             self._call("deleteMessage", chat_id=self.chat_id, message_id=message_id)

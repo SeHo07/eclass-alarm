@@ -1,5 +1,5 @@
 name: test
-# run-test 브랜치에 푸시하면 연결 테스트 실행 (로그인 + 텔레그램 발송)
+# run-test 브랜치 푸시 → 단위 테스트 + 접속 확인 (봇 폴링은 keeper만 하므로 실제 발송은 안 함)
 on:
   push:
     branches: [run-test]
@@ -21,28 +21,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest -q
-      - uses: actions/cache/restore@v4
-        with:
-          path: state
-          key: state-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: state-
       - name: connectivity
         run: |
           code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 https://eclass.dongguk.edu/login/index.php || echo "FAIL")
           echo "::notice title=eclass::HTTP $code"
-          tg=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 https://api.telegram.org/ || echo "FAIL")
-          echo "::notice title=telegram::HTTP $tg"
-      - name: test run
-        env:
-          ECLASS_ID: ${{ secrets.ECLASS_ID }}
-          ECLASS_PW: ${{ secrets.ECLASS_PW }}
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-        run: |
-          set -o pipefail
-          python main.py test 2>&1 | tee out.log || { echo "::error title=test failed::$(tail -c 1500 out.log | tr '\n' ' ')"; exit 1; }
-      - uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: state
-          key: state-${{ github.run_id }}-${{ github.run_attempt }}

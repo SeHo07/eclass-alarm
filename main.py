@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import json
 import os
@@ -19,6 +21,11 @@ from pathlib import Path
 
 from eclass_alarm.eclass import KST, CaptchaRequired, EclassClient, Item, LoginError
 from eclass_alarm.telegram import Telegram
+
+CAPTCHA_WAIT = int(os.environ.get("CAPTCHA_WAIT", "300"))  # 보안문자 답장 대기
+CAPTCHA_COOLDOWN = 30 * 60  # 답이 없으면 이만큼 뒤에 다시 물어봄
+MAX_CAPTCHA_TRIES = 3
+CAPTCHA_RE = re.compile(r"^[A-Za-z0-9]{3,10}$")
 
 STATE_PATH = Path(os.environ.get("STATE_PATH", "state/state.json"))
 WINDOWS = [(2, 60 * 60, "🚨🚨 마감 1시간 전"), (1, 3 * 60 * 60, "⏰ 마감 3시간 전")]  # (level, 초, 제목)
@@ -142,6 +149,9 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
         if str(msg.get("chat", {}).get("id")) != tg.chat_id:
             continue
         text = (msg.get("text") or "").strip()
+        if state.get("awaiting_captcha") and CAPTCHA_RE.match(text):
+            state["captcha_answer"] = text
+            continue
         if text in ACK_WORDS:
             for key, p in list(pending.items()):
                 state.setdefault("acked", {})[key] = now
@@ -155,8 +165,9 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
             for key in list(pending):
                 tg.edit(pending.pop(key)["msg"], "⏸ 일시정지로 알림 중단")
             tg.send(f"⏸ 마감 알림 일시정지: {when}\n주간 정리와 /list는 계속 동작해.")
-        elif text in ("/relogin",):
+        elif text in ("/relogin", "로그인"):
             state.pop("login_disabled", None)
+            state.pop("captcha_cooldown_until", None)
             state["force_refresh"] = True
             tg.send("🔄 자동 로그인 다시 시도할게 (실패하면 다시 멈춤)")
         elif text in ("/resume", "재개"):
@@ -256,28 +267,29 @@ def att_text(data: dict[str, list[dict]], items: list[Item] | None, now: float) 
 
 
 def process_requests(tg: Telegram, state: dict) -> None:
-    """/hw /att: 로그인해서 바로 확인 (한 번 로그인으로 처리 후 로그아웃)"""
+    """/hw /att: 이클래스에 접속해서 바로 확인"""
     reqs = state.pop("requests", [])
     if not reqs:
         return
     if state.get("login_disabled"):
         tg.send(f"⛔ 자동 로그인이 멈춘 상태야: {esc(state['login_disabled'])}\n해결되면 /relogin")
         return
-    cli = None
     try:
-        cli = EclassClient(os.environ["ECLASS_ID"], os.environ["ECLASS_PW"])
+        cli = get_client(tg, state, urgent=True)
+        if cli is None:
+            if not state.get("login_disabled"):
+                tg.send("🔐 로그인이 안 된 상태라 지금은 확인 못 해. /relogin 으로 다시 로그인할 수 있어")
+            return
         items = fetch_items(cli, state, tg)
         now = time.time()
         if "hw" in reqs:
             send_long(tg, hw_text(cli.assignments(), now, state))
         if "att" in reqs:
             send_long(tg, att_text(cli.attendance(), items, now))
+        save_session(state, cli)
     except Exception as e:
         print(f"request error: {type(e).__name__}: {e}", file=sys.stderr)
         tg.send(f"⚠️ 이클래스 확인 실패: {esc(str(e))[:200]}")
-    finally:
-        if cli:
-            cli.logout()
 
 
 def parse_pause(text: str, now: float) -> float:
@@ -302,11 +314,94 @@ def is_paused(state: dict, now: float) -> bool:
 
 # ---------------------------------------------------------------- 모드
 
-def collect(state: dict, tg: Telegram) -> list[Item] | None:
-    cli = None
+# ---------------------------------------------------------------- 세션 (보안문자는 사람이 직접 입력)
+
+def _fernet():
+    from cryptography.fernet import Fernet
+    seed = "eclass-alarm:" + os.environ["ECLASS_PW"] + ":" + os.environ["TG_BOT_TOKEN"]
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(seed.encode()).digest()))
+
+
+def save_session(state: dict, cli: EclassClient) -> None:
+    """세션 쿠키는 암호화해서 상태에 저장 (Secrets 없이는 못 푼다)."""
+    state["session"] = _fernet().encrypt(json.dumps(cli.export_cookies()).encode()).decode()
+    state.pop("session_dead", None)
+
+
+def load_session(state: dict) -> dict | None:
     try:
-        cli = EclassClient(os.environ["ECLASS_ID"], os.environ["ECLASS_PW"])
+        return json.loads(_fernet().decrypt(state["session"].encode()))
+    except Exception:
+        return None
+
+
+def new_client(state: dict) -> EclassClient:
+    cli = EclassClient(os.environ["ECLASS_ID"], os.environ["ECLASS_PW"])
+    cli.load_cookies(load_session(state))
+    return cli
+
+
+def captcha_login(tg: Telegram, state: dict, cli: EclassClient) -> EclassClient | None:
+    """보안문자 이미지를 텔레그램으로 보내고, 사람이 답장한 문자로 로그인."""
+    for attempt in range(1, MAX_CAPTCHA_TRIES + 1):
+        img = cli.start_login()
+        if img is None:  # 보안문자가 없는 경우
+            cli.finish_login(None)
+            save_session(state, cli)
+            return cli
+        tg.send_photo(img, f"🔐 <b>이클래스 로그인이 필요해</b> ({attempt}/{MAX_CAPTCHA_TRIES})\n"
+                           f"이미지 속 보안문자를 <b>답장으로</b> 보내줘 ({CAPTCHA_WAIT // 60}분 안에)")
+        state["awaiting_captcha"] = True
+        state.pop("captcha_answer", None)
+        until = time.time() + CAPTCHA_WAIT
+        while time.time() < until and "captcha_answer" not in state:
+            handle_updates(tg, state, cached_items(state), {}, wait=20)
+            save_state(state)
+        state.pop("awaiting_captcha", None)
+        answer = state.pop("captcha_answer", None)
+        if answer is None:
+            state["captcha_cooldown_until"] = time.time() + CAPTCHA_COOLDOWN
+            tg.send("⌛ 답이 없어서 30분 뒤에 다시 물어볼게. 바로 하려면 /relogin")
+            return None
+        try:
+            cli.finish_login(answer)
+        except LoginError:
+            if attempt < MAX_CAPTCHA_TRIES:
+                tg.send("❌ 로그인 실패. 보안문자가 틀렸을 수 있어. 새 이미지 보낼게")
+            continue
+        save_session(state, cli)
+        state.pop("captcha_cooldown_until", None)
+        tg.send("✅ 이클래스 로그인 완료. 세션은 최대한 오래 유지할게")
+        return cli
+    state["login_disabled"] = f"보안문자 로그인 {MAX_CAPTCHA_TRIES}회 실패"
+    tg.send(f"⛔ {MAX_CAPTCHA_TRIES}번 실패해서 계정 잠김을 막으려고 자동 로그인을 멈췄어.\n"
+            "비번이 바뀌었으면 GitHub Secrets의 ECLASS_PW를 고친 뒤 /relogin")
+    return None
+
+
+def get_client(tg: Telegram, state: dict, urgent: bool) -> EclassClient | None:
+    """저장된 세션으로 접속. 만료됐으면 (필요할 때만) 보안문자를 물어본다."""
+    if state.get("login_disabled"):
+        return None
+    cli = new_client(state)
+    if cli.is_logged_in():
+        return cli
+    state.setdefault("session_dead", time.time())
+    if time.time() < state.get("captcha_cooldown_until", 0):
+        return None
+    hour = datetime.now(KST).hour
+    if not urgent and not (8 <= hour < 24):  # 급하지 않으면 밤에는 안 물어봄
+        return None
+    return captcha_login(tg, state, cli)
+
+
+def collect(state: dict, tg: Telegram, urgent: bool = True) -> list[Item] | None:
+    try:
+        cli = get_client(tg, state, urgent)
+        if cli is None:
+            return None
         items = fetch_items(cli, state, tg)
+        save_session(state, cli)
         state.pop("force_refresh", None)
         return items
     except LoginError as e:  # 로그인 실패는 재시도하지 않는다 (계정 잠김 방지)
@@ -319,13 +414,9 @@ def collect(state: dict, tg: Telegram) -> list[Item] | None:
         print(f"collect error: {type(e).__name__}: {e}", file=sys.stderr)
         last = state.get("last_error_notice", 0)
         if time.time() - last > 6 * 3600:
-            kind = "로그인 실패" if isinstance(e, LoginError) else "수집 오류"
-            tg.send(f"⚠️ 이클래스 {kind}: {esc(str(e))[:300]}\n이 상태면 알림이 안 가니까 확인해줘.")
+            tg.send(f"⚠️ 이클래스 수집 오류: {esc(str(e))[:300]}\n이 상태면 알림이 안 가니까 확인해줘.")
             state["last_error_notice"] = time.time()
         return None
-    finally:
-        if cli:
-            cli.logout()  # 세션을 남겨두지 않는다
 
 
 def board_items(state: dict) -> list[Item]:
@@ -414,7 +505,7 @@ def run_check(tg: Telegram, state: dict) -> None:
         return
     print(f"refresh: {reason}")
     was_forced = state.get("force_refresh")
-    items = collect(state, tg)
+    items = collect(state, tg, urgent=reason in ("마감 임박", "요청", "캐시 없음"))
     if items is None:
         return
     if was_forced:
@@ -444,7 +535,7 @@ def run_check(tg: Telegram, state: dict) -> None:
 
 
 def run_weekly(tg: Telegram, state: dict) -> None:
-    items = collect(state, tg)
+    items = collect(state, tg, urgent=False) or cached_items(state)
     if items is None:
         return
     now = time.time()
