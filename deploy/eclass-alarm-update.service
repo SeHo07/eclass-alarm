@@ -1,0 +1,6 @@
+[Unit]
+Description=eclass-alarm 자동 업데이트 (main에 새 커밋이 있으면 받아서 재시작)
+
+[Service]
+Type=oneshot
+ExecStart=/opt/eclass-alarm/deploy/update.sh

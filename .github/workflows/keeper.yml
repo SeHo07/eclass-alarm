@@ -27,6 +27,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # 오라클 서버로 옮긴 뒤에는 .github/actions-disabled 파일이 있으면 아무것도 안 하고 체인도 끊음
+          if gh api "repos/${{ github.repository }}/contents/.github/actions-disabled?ref=main" >/dev/null 2>&1; then
+            echo "running=disabled" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           n=$(gh api "repos/${{ github.repository }}/actions/workflows/keeper.yml/runs?status=in_progress" --jq '[.workflow_runs[] | select(.id != ${{ github.run_id }})] | length')
           echo "running=$n" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4

@@ -9,10 +9,17 @@ from datetime import datetime
 
 import main
 
-until = time.time() + int(os.environ.get("LOOP_UNTIL_MIN", "325")) * 60
+FOREVER = os.environ.get("RUN_FOREVER") == "1"  # 오라클 서버(systemd)에서는 끝없이 실행
+until = float("inf") if FOREVER else time.time() + int(os.environ.get("LOOP_UNTIL_MIN", "325")) * 60
 tg = main.Telegram(os.environ["TG_BOT_TOKEN"], os.environ["TG_CHAT_ID"])
 last_touch = 0.0
 tg.set_commands(main.COMMANDS)  # 텔레그램 '/' 메뉴 등록
+if FOREVER:
+    _st = main.load_state()
+    if not _st.get("server_started"):
+        _st["server_started"] = time.time()
+        main.save_state(_st)
+        tg.send("🟢 <b>서버에서 봇 시작</b> (오라클)\n처음이라 로그인이 필요하면 보안문자 사진이 갈 거야. /help 로 명령어 확인")
 last_ver_check = time.time()
 
 
@@ -61,7 +68,7 @@ def weekly(state):
 
 while time.time() < until:
     t0 = time.time()
-    if time.time() - last_ver_check > 300:
+    if not FOREVER and time.time() - last_ver_check > 300:
         last_ver_check = time.time()
         if code_updated():
             print("main 업데이트 감지 → 재시작")

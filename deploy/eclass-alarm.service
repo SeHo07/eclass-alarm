@@ -1,0 +1,15 @@
+[Unit]
+Description=eclass-alarm 텔레그램 봇
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=eclass
+WorkingDirectory=/opt/eclass-alarm
+EnvironmentFile=/etc/eclass-alarm/env
+ExecStart=/opt/eclass-alarm/.venv/bin/python -u keeper.py
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

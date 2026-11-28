@@ -1,0 +1,9 @@
+[Unit]
+Description=eclass-alarm 자동 업데이트 10분마다
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

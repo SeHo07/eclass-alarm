@@ -643,8 +643,15 @@ def fetch_items(cli: EclassClient, state: dict, tg: Telegram) -> list[Item]:
     """과제/동영상 + 게시판 과제 수집 → 캐시 저장. 새 게시판 과제 후보는 확인 버튼과 함께 전송."""
     items = cli.collect()
     bstate = state.setdefault("boards", {})
+    first_scan = "seen2" not in bstate  # 새 서버 첫 실행: 기존 글은 조용히 등록하고 요약만
     try:
-        for key in cli.scan_boards(bstate):
+        new_keys = cli.scan_boards(bstate)
+        if first_scan and new_keys:
+            n_und = sum(1 for k in new_keys if bstate["tasks"][k]["status"] == "undated")
+            tg.send(f"📌 게시판 과제 {len(new_keys)}개를 목록에 넣었어 (날짜 모름 {n_und}개).\n"
+                    "/tasks 로 확인하고 날짜 지정·빼기 할 수 있어")
+            new_keys = []
+        for key in new_keys:
             t = bstate["tasks"][key]
             if t["status"] == "undated":
                 mid = tg.send(undated_text(t, key), buttons=[[("📅 날짜 정하기", f"dpick:{key}")],

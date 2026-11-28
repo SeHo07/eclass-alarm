@@ -258,7 +258,7 @@ def test_board_task_flow():
                 "status": "added", "done": False, "url": "https://eclass.dongguk.edu/x"}
             return ["b1-0"]
 
-    st = {}
+    st = {"boards": {"seen2": []}}  # 첫 스캔 아님
     tg = FakeTG([])
     items = main.fetch_items(FakeCli(), st, tg)
     assert "자동 추가" in tg.sent[0] and [i.cmid for i in items] == ["b1-0"]  # 바로 일정에 들어감
@@ -488,3 +488,26 @@ def test_remind_day_before_once():
     items[0].deadline += 3600  # 마감이 바뀌면 다시
     main.remind_day_before(tg, st, items, now + 120)
     assert len(tg.sent) == 2
+
+
+def test_first_board_scan_is_quiet():
+    now = main.time.time()
+
+    class Cli:
+        def collect(self):
+            return []
+
+        def scan_boards(self, bstate):
+            bstate["seen2"] = ["1"]
+            bstate.setdefault("tasks", {}).update({
+                f"b{i}-0": {"course": "c", "cid": "1", "name": f"n{i}", "deadline": int(now + 86400 * (i + 2)),
+                            "snippet": "", "posted": int(now), "keywords": [], "status": "added", "done": False, "url": "u"}
+                for i in range(5)})
+            return [f"b{i}-0" for i in range(5)]
+
+    st, tg = {}, FakeTG([])
+    main.fetch_items(Cli(), st, tg)
+    assert len(tg.sent) == 1 and "5개" in tg.sent[0]  # 카드 5장 대신 요약 1개
+    tg2 = FakeTG([])
+    main.fetch_items(Cli(), st, tg2)  # 두 번째부터는 새 과제마다 알림
+    assert len(tg2.sent) == 5
