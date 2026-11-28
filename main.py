@@ -37,6 +37,38 @@ WEEKDAYS = "월화수목금토일"
 ACK_WORDS = {"확인", "ㅇㅋ", "ok", "OK", "/ack"}
 
 
+# ---------------------------------------------------------------- 명령어 목록 (/help, 텔레그램 '/' 메뉴)
+
+COMMANDS = [
+    ("help", "명령어 전체 보기"),
+    ("list", "미완료 항목 (7일)"),
+    ("week", "이번 주 일정 전체"),
+    ("hw", "과제 현황 (이클래스 직접 확인)"),
+    ("att", "동영상 출석 현황"),
+    ("tasks", "게시판·직접추가 과제 (날짜 지정/삭제)"),
+    ("boards", "최근 공지·자료실 판독 결과"),
+    ("add", "직접 추가: /add 과목 과제명 12/6 23:59"),
+    ("date", "날짜 지정: /date 키 12/6 23:59"),
+    ("del", "삭제: /del 키"),
+    ("refresh", "지금 바로 이클래스 다시 확인"),
+    ("pause", "알림 일시정지: /pause 3h, /pause 2d"),
+    ("resume", "알림 다시 켜기"),
+    ("relogin", "이클래스 다시 로그인"),
+]
+
+
+def help_text() -> str:
+    lines = ["<b>🤖 이클래스 알림봇 명령어</b>", "(입력창에 / 를 치면 목록이 떠)\n"]
+    lines += [f"/{c} — {esc(d)}" for c, d in COMMANDS]
+    lines += ["",
+              "<b>자동으로 하는 것</b>",
+              "• 과제·동영상·퀴즈·게시판 과제 마감 3시간/1시간 전 반복 알림 → [확인]으로 끄기",
+              "• '확인'이라고 보내면 울리는 알림 전부 정지",
+              "• 날짜 모르는 과제는 [📅 날짜 정하기] 버튼 또는 그 메시지에 <i>답장</i>으로 12/6 18:00",
+              "• 월요일 아침 주간 정리, 로그인 필요하면 보안문자 사진 전송"]
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- 상태
 
 def load_state() -> dict:
@@ -108,7 +140,7 @@ def list_text(items: list[Item], now: float, days: int = 7, include_done: bool =
         for i in late:
             lines.append(f"⬜ ~{fmt_dt(i.late_deadline)} {esc(i.course)} · {esc(i.name)}")
     if undated:
-        lines.append("\n<b>❓ 날짜 모름</b> (<code>/date 키 12/6 23:59</code>로 날짜 지정)")
+        lines.append("\n<b>❓ 날짜 모름</b> (/tasks 에서 버튼으로 날짜 지정)")
         for t in undated:
             lines.append(f"⬜ {esc(t['course'])} · <a href=\"{esc(t['url'])}\">{esc(t['name'])}</a> <code>{t['key']}</code>")
     return "\n".join(lines)
@@ -127,6 +159,31 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
             if str(cb.get("message", {}).get("chat", {}).get("id")) != tg.chat_id:
                 continue
             data = cb.get("data", "")
+            if data.startswith(("dpick:", "dday:", "dset:", "dcancel:")):
+                parts = data.split(":")
+                key = parts[1]
+                task = state.get("boards", {}).get("tasks", {}).get(key)
+                mid = cb["message"]["message_id"]
+                tg.answer_callback(cb["id"])
+                if not task:
+                    continue
+                head = f"📚 {esc(task['course'])} · {esc(task['name'])}\n"
+                if parts[0] == "dpick":
+                    tg.edit(mid, head + "📅 <b>마감 날짜</b>를 골라줘", day_picker(key, now))
+                elif parts[0] == "dday":
+                    ymd = parts[2]
+                    tg.edit(mid, head + f"📅 20{ymd[:2]}/{int(ymd[2:4])}/{int(ymd[4:])} — <b>몇 시</b> 마감이야?",
+                            time_picker(key, ymd))
+                elif parts[0] == "dset":
+                    ymd, hm = parts[2], parts[3]
+                    ts = int(datetime(2000 + int(ymd[:2]), int(ymd[2:4]), int(ymd[4:]), int(hm[:2]), int(hm[2:]),
+                                      tzinfo=KST).timestamp())
+                    set_task_date(state, key, ts)
+                    tg.edit(mid, head + f"✅ 마감 <b>{fmt_dt(ts)}</b>로 지정. 3시간·1시간 전에 알려줄게", [])
+                else:
+                    tg.edit(mid, undated_text(task, key), [[("📅 날짜 정하기", f"dpick:{key}")],
+                                                           [("❌ 과제 아님 (빼기)", f"bign:{key}")]])
+                continue
             if data.startswith(("badd:", "bign:")):
                 key = data[5:]
                 t = state.get("boards", {}).get("tasks", {}).get(key)
@@ -158,6 +215,15 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
         text = (msg.get("text") or "").strip()
         if state.get("awaiting_captcha") and CAPTCHA_RE.match(text):
             state["captcha_answer"] = text
+            continue
+        reply_to = str((msg.get("reply_to_message") or {}).get("message_id", ""))
+        if reply_to and reply_to in state.get("date_msgs", {}) and not text.startswith("/"):
+            key = state["date_msgs"][reply_to]
+            t = parse_add(f"/add x x {text}", now)
+            if t and set_task_date(state, key, t["deadline"]):
+                tg.send(f"✅ 마감 <b>{fmt_dt(t['deadline'])}</b>로 지정. 3시간·1시간 전에 알려줄게")
+            else:
+                tg.send("날짜를 못 알아들었어. <code>12/6</code> 또는 <code>12/6 18:00</code> 형식으로 답장해줘")
             continue
         if text in ACK_WORDS:
             for key, p in list(pending.items()):
@@ -200,12 +266,7 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
             if not m or m.group(1) not in tasks or not t:
                 tg.send("형식: <code>/date 키 12/6 23:59</code> (키는 /tasks 에서 확인)")
             else:
-                task = tasks[m.group(1)]
-                task.update(deadline=t["deadline"], status="added")
-                key = m.group(1)
-                cached = [d for d in state.get("items", []) if d.get("cmid") != key]
-                cached.append(asdict(next(i for i in board_items(state) if i.cmid == key)))
-                state["items"] = sorted(cached, key=lambda d: d["deadline"])
+                task = set_task_date(state, m.group(1), t["deadline"])
                 tg.send(f"📅 날짜 지정: {esc(task['course'])} · {esc(task['name'])} · {fmt_dt(t['deadline'])}\n마감 알림 켜짐")
         elif text.startswith("/del"):
             key = text[4:].strip()
@@ -223,6 +284,10 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
                     for k, t in sorted(tasks.items(), key=lambda kv: kv[1]["deadline"])
                     if t["status"] != "ignored" and (t["deadline"] == 0 or t["deadline"] > now - 7 * 86400)]
             send_long(tg, "<b>📌 게시판·직접추가 과제</b>\n" + ("\n".join(rows) or "없음"))
+            for t in undated_tasks(state, now):  # 날짜 모름은 버튼 달아서 따로
+                mid = tg.send(f"❓ {esc(t['course'])} · {esc(t['name'])} — 날짜 모름",
+                              buttons=[[("📅 날짜 정하기", f"dpick:{t['key']}"), ("❌ 빼기", f"bign:{t['key']}")]])
+                state.setdefault("date_msgs", {})[str(mid)] = t["key"]
         elif text in ("/boards", "공지"):
             log = state.get("boards", {}).get("log", [])
             rows = [f"• {esc(l['date'][5:])} {esc(l['course'])} [{esc(l['board'])}] "
@@ -246,17 +311,8 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
                     + "\n최신 상태가 필요하면 /refresh")
         elif text in ("/week", "주간") and items is not None:
             tg.send(list_text(items, now, days=7, undated=undated_tasks(state, now)))
-        elif text in ("/start", "/help"):
-            tg.send("과제·동영상·퀴즈 마감 알림 봇이야.\n"
-                    "• 마감 3시간·1시간 전에 [확인] 누를 때까지 반복 알림\n"
-                    "• /list 미완료 목록 · /week 이번 주 일정\n"
-                    "• '확인'이라고 보내면 울리는 알림 전부 정지\n"
-                    "• /hw 과제 현황 (이클래스 직접 확인) · /att 동영상 출석 현황\n"
-                    "• /refresh 지금 바로 이클래스 다시 확인\n"
-                    "• /boards 최근 공지 판독 결과 · /tasks 게시판 과제 목록\n"
-                    "• /add 과목 과제명 12/6 23:59 직접 추가 · /date 키 12/6 날짜 지정 · /del 키 삭제\n"
-                    "• /pause 3h · /pause 2d · /pause (무기한) 일시정지, /resume 재개\n"
-                    "(10분마다 확인해서 답장이 최대 10분 늦을 수 있어)")
+        elif text in ("/start", "/help", "도움말", "명령어", "/commands"):
+            tg.send(help_text())
 
 
 def send_long(tg: Telegram, text: str, limit: int = 3800) -> None:
@@ -507,7 +563,38 @@ def undated_text(t: dict, key: str = "") -> str:
     return (f"<b>📌 게시판 과제 추가 (날짜 모름)</b>\n"
             f"📚 {esc(t['course'])}\n📝 {esc(t['name'])}\n"
             f"({src} 마감 날짜를 못 찾아서 '날짜 모름'으로 목록에 넣어뒀어)\n<a href=\"{esc(t['url'])}\">공지 보기</a>\n"
-            f"날짜를 알면: <code>/date {key} 12/6 23:59</code> → 마감 알림까지 켜져")
+            f"날짜를 알면 <b>[📅 날짜 정하기]</b>를 누르거나, 이 메시지에 <b>답장</b>으로 <code>12/6 18:00</code>")
+
+
+def set_task_date(state: dict, key: str, ts: int) -> dict | None:
+    task = state.get("boards", {}).get("tasks", {}).get(key)
+    if not task:
+        return None
+    task.update(deadline=int(ts), status="added")
+    cached = [d for d in state.get("items", []) if d.get("cmid") != key]
+    cached.append(asdict(next(i for i in board_items(state) if i.cmid == key)))
+    state["items"] = sorted(cached, key=lambda d: d["deadline"])
+    return task
+
+
+def day_picker(key: str, now: float, days: int = 21) -> list[list[tuple[str, str]]]:
+    """오늘부터 3주 날짜 버튼 (한 줄 4개)"""
+    base = datetime.fromtimestamp(now, KST)
+    btns = []
+    for i in range(days):
+        d = base + timedelta(days=i)
+        label = ("오늘 " if i == 0 else "내일 " if i == 1 else "") + f"{d.month}/{d.day}({WEEKDAYS[d.weekday()]})"
+        btns.append((label, f"dday:{key}:{d:%y%m%d}"))
+    rows = [btns[i:i + 4] for i in range(0, len(btns), 4)]
+    rows.append([("✖ 취소", f"dcancel:{key}")])
+    return rows
+
+
+def time_picker(key: str, ymd: str) -> list[list[tuple[str, str]]]:
+    times = ["2359", "2300", "2200", "1800", "1200", "0900"]
+    lab = lambda t: f"{t[:2]}:{t[2:]}"
+    row = [(lab(t), f"dset:{key}:{ymd}:{t}") for t in times]
+    return [row[:3], row[3:], [("⬅ 날짜 다시", f"dpick:{key}")]]
 
 
 def undated_tasks(state: dict, now: float | None = None) -> list[dict]:
@@ -540,7 +627,9 @@ def fetch_items(cli: EclassClient, state: dict, tg: Telegram) -> list[Item]:
         for key in cli.scan_boards(bstate):
             t = bstate["tasks"][key]
             if t["status"] == "undated":
-                tg.send(undated_text(t, key), buttons=[[("❌ 과제 아님 (빼기)", f"bign:{key}")]])
+                mid = tg.send(undated_text(t, key), buttons=[[("📅 날짜 정하기", f"dpick:{key}")],
+                                                             [("❌ 과제 아님 (빼기)", f"bign:{key}")]])
+                state.setdefault("date_msgs", {})[str(mid)] = key
             else:
                 tg.send(propose_text(t), buttons=[[("❌ 과제 아님 (빼기)", f"bign:{key}")]])
     except Exception as e:  # 게시판 쪽 오류가 기본 알림을 막지 않게

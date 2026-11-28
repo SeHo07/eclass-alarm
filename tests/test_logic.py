@@ -100,8 +100,8 @@ class FakeTG:
         self.sent.append(text)
         return len(self.sent)
 
-    def edit(self, mid, text):
-        self.edited.append((mid, text))
+    def edit(self, mid, text, buttons=None):
+        self.edited.append((mid, text, buttons))
 
     def answer_callback(self, cid, text=""):
         pass
@@ -405,3 +405,50 @@ def test_undated_listed_and_date_command():
     t = st["boards"]["tasks"]["b9-u"]
     assert t["status"] == "added" and t["deadline"] > now and st["items"][0]["cmid"] == "b9-u"
     assert main.undated_tasks(st, now) == []
+
+
+def _undated_state(now):
+    return {"boards": {"tasks": {"b7-u": {
+        "course": "생물학개론", "cid": "1", "name": "사진 과제", "posted": int(now - 3600), "keywords": [],
+        "done": False, "url": "u", "deadline": 0, "snippet": "", "status": "undated"}}}, "items": []}
+
+
+def _cb(uid, data, mid=50):
+    return {"update_id": uid, "callback_query": {"id": "q", "data": data, "message": {"message_id": mid, "chat": {"id": 1}}}}
+
+
+def test_date_picker_buttons():
+    now = main.time.time()
+    st = _undated_state(now)
+    tg = FakeTG([_cb(1, "dpick:b7-u")])
+    main.handle_updates(tg, st, None, {})
+    rows = tg.edited[-1][2]
+    assert rows[0][0][0].startswith("오늘") and rows[0][1][0].startswith("내일")
+    assert all(len(d) <= 64 for r in rows for _, d in r)  # 텔레그램 callback_data 제한
+    day = rows[1][0][1]  # 3일 뒤
+    tg.ups = [_cb(2, day)]
+    main.handle_updates(tg, st, None, {})
+    tset = tg.edited[-1][2][1][0][1]  # 18:00
+    assert tset.endswith(":1800")
+    tg.ups = [_cb(3, tset)]
+    main.handle_updates(tg, st, None, {})
+    t = st["boards"]["tasks"]["b7-u"]
+    d = main.datetime.fromtimestamp(t["deadline"], main.KST)
+    assert t["status"] == "added" and (d.hour, d.minute) == (18, 0) and "지정" in tg.edited[-1][1]
+    assert st["items"][0]["cmid"] == "b7-u"
+
+
+def test_date_by_reply_and_help():
+    now = main.time.time()
+    st = _undated_state(now)
+    st["date_msgs"] = {"77": "b7-u"}
+    tg = FakeTG([{"update_id": 1, "message": {"chat": {"id": 1}, "text": "12/30 18:00", "reply_to_message": {"message_id": 77}}}])
+    main.handle_updates(tg, st, None, {})
+    assert st["boards"]["tasks"]["b7-u"]["status"] == "added" and "지정" in tg.sent[-1]
+    tg.ups = [{"update_id": 2, "message": {"chat": {"id": 1}, "text": "엉뚱한 답", "reply_to_message": {"message_id": 77}}}]
+    main.handle_updates(tg, st, None, {})
+    assert "못 알아들었어" in tg.sent[-1]
+    tg.ups = [{"update_id": 3, "message": {"chat": {"id": 1}, "text": "/help"}}]
+    main.handle_updates(tg, st, None, {})
+    assert "/tasks" in tg.sent[-1] and "/relogin" in tg.sent[-1]
+    assert all(c.islower() and len(c) <= 32 for c, _ in main.COMMANDS)

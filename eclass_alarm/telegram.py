@@ -50,10 +50,21 @@ class Telegram:
         except Exception:
             pass
 
-    def edit(self, message_id: int, text: str) -> None:
+    def edit(self, message_id: int, text: str, buttons: list[list[tuple[str, str]]] | None = None) -> None:
+        params = dict(chat_id=self.chat_id, message_id=message_id, text=text, parse_mode="HTML",
+                      disable_web_page_preview=True)
+        if buttons is not None:
+            params["reply_markup"] = {
+                "inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]}
         try:
-            self._call("editMessageText", chat_id=self.chat_id, message_id=message_id,
-                       text=text, parse_mode="HTML", disable_web_page_preview=True)
+            self._call("editMessageText", **params)
+        except Exception:
+            pass
+
+    def set_commands(self, commands: list[tuple[str, str]]) -> None:
+        """텔레그램 입력창 '/' 메뉴에 명령어 목록 등록"""
+        try:
+            self._call("setMyCommands", commands=[{"command": c, "description": d} for c, d in commands])
         except Exception:
             pass
 

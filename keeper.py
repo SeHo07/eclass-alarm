@@ -12,6 +12,7 @@ import main
 until = time.time() + int(os.environ.get("LOOP_UNTIL_MIN", "325")) * 60
 tg = main.Telegram(os.environ["TG_BOT_TOKEN"], os.environ["TG_CHAT_ID"])
 last_touch = 0.0
+tg.set_commands(main.COMMANDS)  # 텔레그램 '/' 메뉴 등록
 last_ver_check = time.time()
 
 
