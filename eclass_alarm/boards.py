@@ -17,15 +17,21 @@ NOTICE_RE = re.compile(r"공지|announce|notice|자료|file", re.I)
 QNA_RE = re.compile(r"질의|q\s*&\s*a|qna|질문|과제\s*제출", re.I)
 TASK_RE = re.compile(r"과제|보고서|리포트|레포트|제출|업로드|감상|에세이|인증")
 
-_DOW = r"(?:\s*\(\s*[월화수목금토일]\s*\))?"
-_KDATE = r"(\d{1,2})\s*월\s*(\d{1,2})\s*일" + _DOW
-_SDATE = r"(?<![\d/.:])(\d{1,2})\s*/\s*(\d{1,2})(?![\d/])" + _DOW
-_TIME = r"(?:[\s,]*(?:(오전|오후)\s*)?(\d{1,2})(?:\s*:\s*(\d{2})|\s*시(?:\s*(\d{1,2})\s*분)?))?"
-DATE_RE = re.compile(rf"(?:{_KDATE}|{_SDATE}){_TIME}")
+_DOW = r"(?:\s*\(\s*[월화수목금토일]\s*(?:요일)?\s*\))?"
+# 날짜 형식들 (월, 일 그룹 2개씩). 순서 중요: 긴 형식 먼저
+DATE_PATTERNS = [
+    re.compile(r"20\d{2}\s*(?:년|[.\-/])\s*(\d{1,2})\s*(?:월|[.\-/])\s*(\d{1,2})\s*일?\.?" + _DOW),   # 2026.11.30 / 2026년 11월 30일
+    re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일" + _DOW),                                         # 11월 30일
+    re.compile(r"(?<![\d/.:])(\d{1,2})\s*/\s*(\d{1,2})(?![\d/])" + _DOW),                          # 11/30
+    re.compile(r"(?<![\d.:])(\d{1,2})\s*\.\s*(\d{1,2})\.?\s*\(\s*[월화수목금토일]\s*\)"),           # 11.30(일) — 요일 필수(3.13 같은 절 번호 오탐 방지)
+]
+_TIME_RE = re.compile(
+    r"[\s,]*(?:(?P<special>자정|정오)|(?:(?P<ampm>오전|오후|밤|저녁|낮|새벽|AM|PM|am|pm)\s*)?"
+    r"(?P<h>\d{1,2})(?:\s*:\s*(?P<m>\d{2})|\s*시(?:\s*(?P<m2>\d{1,2})\s*분|\s*반)?))")
 
-DEADLINE_HINT = re.compile(r"기한|마감|제출|일시|기간|due", re.I)
-UNTIL_HINT = re.compile(r"까지")
-NOT_DEADLINE = re.compile(r"시험|중간고사|기말고사|수업\s*시간|휴강|대독|발표|범위|보강일")
+DEADLINE_HINT = re.compile(r"기한|마감|제출|일시|기간|due|until|~|까지", re.I)
+UNTIL_HINT = re.compile(r"까지|마감|이전|전까지|내로|due", re.I)
+NOT_DEADLINE = re.compile(r"시험|중간고사|기말고사|수업\s*시간|휴강|대독|발표일|범위|보강일|개강|종강|공휴일")
 STOP_TOKENS = {"학과", "이름", "성명", "학번", "형식", "제목", "학부", "전공"}
 
 
@@ -97,7 +103,16 @@ def parse_article(html: str) -> dict:
         m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2})", date_el.get_text())
         if m:
             posted = int(datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=KST).timestamp())
+    images = []
+    for img in (content or view).select("img[src]"):
+        src = img["src"]
+        if "pluginfile" in src or "eclass.dongguk.edu" in src or src.startswith("/"):
+            images.append(src)
+    for a in view.select('a[href*="pluginfile.php"]'):
+        if re.search(r"\.(png|jpe?g|gif|bmp|webp)(\?|$)", a["href"], re.I):
+            images.append(a["href"])
     return {
+        "images": list(dict.fromkeys(images))[:6],
         "title": subject.get_text(" ", strip=True) if subject else "",
         "body": content.get_text("\n", strip=True) if content else view.get_text("\n", strip=True),
         "posted": posted,
@@ -119,34 +134,50 @@ def _to_ts(month: int, day: int, hour: int, minute: int, posted: int) -> int | N
         return None
 
 
+def _parse_time(text: str, pos: int) -> tuple[int, int] | None:
+    m = _TIME_RE.match(text, pos)
+    if not m or not (m.group("special") or m.group("h")):
+        return None
+    if m.group("special"):
+        return (23, 59) if m.group("special") == "자정" else (12, 0)
+    h = int(m.group("h"))
+    mi = int(m.group("m") or m.group("m2") or (30 if "반" in m.group(0) else 0))
+    ap = (m.group("ampm") or "").lower()
+    if ap in ("오후", "밤", "저녁", "pm") and h < 12:
+        h += 12
+    if h > 24 or mi > 59:
+        return None
+    return h, mi
+
+
 def extract_deadlines(body: str, posted: int) -> list[dict]:
     """본문에서 마감 날짜 후보. [{deadline, snippet}]"""
-    text = re.sub(r"[ \t]+", " ", body)
+    text = re.sub(r"[ \t\xa0]+", " ", body)
     found: dict[int, dict] = {}
-    for m in DATE_RE.finditer(text):
-        g = m.groups()
-        month, day = (g[0], g[1]) if g[0] else (g[2], g[3])
-        month, day = int(month), int(day)
-        if not (1 <= month <= 12 and 1 <= day <= 31):
-            continue
-        ampm, hh, mm, mm2 = g[4], g[5], g[6], g[7]
-        before = text[max(0, m.start() - 25):m.start()]
-        after = text[m.end():m.end() + 15]
-        if not (UNTIL_HINT.search(after) or DEADLINE_HINT.search(before)):
-            continue
-        if NOT_DEADLINE.search(after) or (NOT_DEADLINE.search(before) and not DEADLINE_HINT.search(before)):
-            continue
-        if hh is not None:
-            hour = int(hh) + (12 if ampm == "오후" and int(hh) < 12 else 0)
-            minute = int(mm or mm2 or 0)
-        else:
-            hour, minute = 23, 59
-        ts = _to_ts(month, day, hour, minute, posted)
-        if ts is None or ts < posted - 86400:
-            continue
-        line_start = text.rfind("\n", 0, m.start()) + 1
-        snippet = text[line_start:m.end() + 6].strip().replace("\n", " ")
-        found.setdefault(ts, {"deadline": ts, "snippet": snippet[-80:]})
+    taken: list[tuple[int, int]] = []
+    for pat in DATE_PATTERNS:
+        for m in pat.finditer(text):
+            if any(a <= m.start() < b for a, b in taken):
+                continue  # 이미 더 긴 형식으로 잡은 자리
+            month, day = int(m.group(1)), int(m.group(2))
+            if not (1 <= month <= 12 and 1 <= day <= 31):
+                continue
+            t = _parse_time(text, m.end())
+            end = m.end() if t is None else _TIME_RE.match(text, m.end()).end()
+            before = text[max(0, m.start() - 25):m.start()]
+            after = text[end:end + 15]
+            if not (UNTIL_HINT.search(after) or DEADLINE_HINT.search(before)):
+                continue
+            if NOT_DEADLINE.search(after) or (NOT_DEADLINE.search(before) and not re.search(r"기한|마감|제출", before)):
+                continue
+            hour, minute = t if t else (23, 59)
+            ts = _to_ts(month, day, hour, minute, posted)
+            if ts is None or ts < posted - 86400:
+                continue
+            taken.append((m.start(), end))
+            line_start = text.rfind("\n", 0, m.start()) + 1
+            snippet = text[line_start:end + 6].strip().replace("\n", " ")
+            found.setdefault(ts, {"deadline": ts, "snippet": snippet[-80:]})
     return sorted(found.values(), key=lambda x: x["deadline"])
 
 
@@ -194,3 +225,21 @@ def judge_done(tasks: list[dict], my_posts: list[dict]) -> None:
         if hit is not None:
             used.add(hit)
         t["done"] = hit is not None
+
+
+def ocr_image(data: bytes) -> str:
+    """이미지 공지 OCR (tesseract kor+eng). 실패하면 빈 문자열."""
+    try:
+        import io
+
+        import pytesseract
+        from PIL import Image, ImageOps
+
+        img = Image.open(io.BytesIO(data))
+        img = ImageOps.grayscale(img)
+        if img.width < 1400:  # 작은 글씨 인식률 개선
+            r = 1400 / img.width
+            img = img.resize((1400, int(img.height * r)))
+        return pytesseract.image_to_string(img, lang="kor+eng")
+    except Exception:
+        return ""

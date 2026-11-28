@@ -94,3 +94,45 @@ def test_real_article_shape():
     d = [x["deadline"] for x in B.extract_deadlines(a["body"], a["posted"])]
     assert d == [_parse_kst("2026-10-11 23:59"), _parse_kst("2026-11-22 23:59")]
     assert B.title_keywords(a["body"]) == ["국립박물관", "붓다"]
+
+
+P = _parse_kst("2026-11-20 10:00")
+
+
+def _d(text):
+    return [x["deadline"] for x in B.extract_deadlines(text, P)]
+
+
+def test_more_date_formats():
+    assert _d("제출 기한: 2026.11.30 23:59") == [_parse_kst("2026-11-30 23:59")]
+    assert _d("2026년 12월 3일(목) 오후 6시까지 제출") == [_parse_kst("2026-12-03 18:00")]
+    assert _d("레포트는 11.30(월) 자정까지 업로드") == [_parse_kst("2026-11-30 23:59")]
+    assert _d("마감: 12/1 밤 11시 30분") == [_parse_kst("2026-12-01 23:30")]
+    assert _d("~12/5(토) 23:00") == [_parse_kst("2026-12-05 23:00")]
+    assert _d("교재 3.13 - 1, 3 풀기. 기한 11/27") == [_parse_kst("2026-11-27 23:59")]  # 3.13은 날짜 아님
+    assert _d("12월 7일(월) 수업시간에 발표일") == []
+    assert _d("2026-12-02 기말고사") == []
+
+
+def test_ocr_image_notice():
+    from PIL import Image, ImageDraw, ImageFont
+    import io
+    import glob
+    fonts = [f for f in glob.glob("/usr/share/fonts/**/*.tt*", recursive=True) if "Nanum" in f or "Noto" in f and "CJK" in f]
+    import pytest
+    try:
+        import pytesseract
+        has_kor = "kor" in pytesseract.get_languages()
+    except Exception:
+        has_kor = False
+    if not fonts or not has_kor:
+        pytest.skip("한글 폰트/OCR 없음")
+    img = Image.new("RGB", (900, 260), "white")
+    dr = ImageDraw.Draw(img)
+    font = ImageFont.truetype(fonts[0], 34)
+    dr.text((30, 40), "기말 레포트 과제 안내", fill="black", font=font)
+    dr.text((30, 120), "제출 기한: 12월 6일(일) 23:59까지", fill="black", font=font)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    text = B.ocr_image(buf.getvalue())
+    assert _parse_kst("2026-12-06 23:59") in _d(text), text

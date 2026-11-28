@@ -371,3 +371,22 @@ def test_captcha_detected_before_post():
     with pytest.raises(CaptchaRequired):
         cli.login()
     assert not posted  # 비번을 보내지도 않음
+
+
+def test_manual_add_and_undated():
+    now = main._parse_kst("2026-11-28 15:00") if hasattr(main, "_parse_kst") else None
+    from eclass_alarm.eclass import _parse_kst
+    now = _parse_kst("2026-11-28 15:00")
+    assert main.parse_add("/add 불교와인간 기말레포트 12/7 23:00", now) == {
+        "course": "불교와인간", "name": "기말레포트", "deadline": _parse_kst("2026-12-07 23:00")}
+    assert main.parse_add("/add 생물 실험 보고서 작성 1/5", now)["deadline"] == _parse_kst("2027-01-05 23:59")
+    assert main.parse_add("/add 이상한형식", now) is None
+    st, tg = {}, FakeTG([{"update_id": 1, "message": {"chat": {"id": 1}, "text": "/add 생물 레포트 12/2 18:00"}}])
+    main.handle_updates(tg, st, None, {})
+    key = next(iter(st["boards"]["tasks"]))
+    assert key.startswith("m") and st["items"][0]["name"] == "레포트" and "추가" in tg.sent[-1]
+    tg.ups = [{"update_id": 2, "message": {"chat": {"id": 1}, "text": f"/del {key}"}}]
+    main.handle_updates(tg, st, None, {})
+    assert st["items"] == [] and st["boards"]["tasks"][key]["status"] == "ignored"
+    txt = main.undated_text({"course": "생물학개론", "name": "사진 과제", "url": "u", "ocr": True})
+    assert "사진 공지" in txt and "/add 생물학개론" in txt

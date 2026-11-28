@@ -36,6 +36,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - name: OCR (사진 공지 판독)
+        if: steps.guard.outputs.running == '0'
+        run: sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-kor > /dev/null
       - run: pip install -r requirements.txt
         if: steps.guard.outputs.running == '0'
       - uses: actions/cache/restore@v4
@@ -52,6 +55,7 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           LOOP_UNTIL_MIN: "325"
+          GH_TOKEN: ${{ github.token }}
         run: python keeper.py
       - uses: actions/cache/save@v4
         if: always() && steps.guard.outputs.running == '0'

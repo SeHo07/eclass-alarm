@@ -173,6 +173,40 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
         elif text in ("/resume", "재개"):
             state.pop("paused_until", None)
             tg.send("▶️ 마감 알림 다시 켬")
+        elif text.startswith("/add"):
+            t = parse_add(text, now)
+            if not t:
+                tg.send("형식: <code>/add 과목 과제이름 12/6 23:59</code> (시간 생략하면 23:59)")
+            else:
+                key = f"m{int(now)}"
+                state.setdefault("boards", {}).setdefault("tasks", {})[key] = {
+                    **t, "cid": "", "posted": int(now), "keywords": [], "status": "added", "done": False,
+                    "url": "https://eclass.dongguk.edu/", "snippet": "직접 추가"}
+                cached = [d for d in state.get("items", []) if d.get("cmid") != key]
+                cached.append(asdict(next(i for i in board_items(state) if i.cmid == key)))
+                state["items"] = sorted(cached, key=lambda d: d["deadline"])
+                tg.send(f"✅ 추가: {esc(t['course'])} · {esc(t['name'])} · {fmt_dt(t['deadline'])}\n지울 땐 <code>/del {key}</code>")
+        elif text.startswith("/del"):
+            key = text[4:].strip()
+            tasks = state.get("boards", {}).get("tasks", {})
+            if key in tasks:
+                tasks[key]["status"] = "ignored"
+                state["items"] = [d for d in state.get("items", []) if d.get("cmid") != key]
+                tg.send(f"🗑 삭제: {esc(tasks[key]['name'])}")
+            else:
+                tg.send("그런 항목이 없어. /tasks 로 목록 확인")
+        elif text in ("/tasks", "게시판과제"):
+            tasks = state.get("boards", {}).get("tasks", {})
+            rows = [f"{'✅' if t.get('done') else '⬜'} <code>{k}</code> {esc(t['course'])} · {esc(t['name'])} · "
+                    f"{fmt_dt(t['deadline']) if t['deadline'] else '날짜 없음'} [{t['status']}]"
+                    for k, t in sorted(tasks.items(), key=lambda kv: kv[1]["deadline"])
+                    if t["status"] != "ignored" and (t["deadline"] == 0 or t["deadline"] > now - 7 * 86400)]
+            send_long(tg, "<b>📌 게시판·직접추가 과제</b>\n" + ("\n".join(rows) or "없음"))
+        elif text in ("/boards", "공지"):
+            log = state.get("boards", {}).get("log", [])
+            rows = [f"• {esc(l['date'][5:])} {esc(l['course'])} [{esc(l['board'])}] "
+                    f"<a href=\"{esc(l['url'])}\">{esc(l['title'][:30])}</a> → {esc(l['result'])}" for l in log[-25:]]
+            send_long(tg, "<b>📰 최근 읽은 공지/자료실 글</b>\n" + ("\n".join(rows) or "아직 없음 (다음 확인 때 채워짐)"))
         elif text in ("/hw", "/homework", "과제"):
             if "hw" not in state.setdefault("requests", []):
                 state["requests"].append("hw")
@@ -197,6 +231,8 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
                     "• '확인'이라고 보내면 울리는 알림 전부 정지\n"
                     "• /hw 과제 현황 (이클래스 직접 확인) · /att 동영상 출석 현황\n"
                     "• /refresh 지금 바로 이클래스 다시 확인\n"
+                    "• /boards 최근 공지 판독 결과 · /tasks 게시판 과제 목록\n"
+                    "• /add 과목 과제명 12/6 23:59 직접 추가 · /del 키 삭제\n"
                     "• /pause 3h · /pause 2d · /pause (무기한) 일시정지, /resume 재개\n"
                     "(10분마다 확인해서 답장이 최대 10분 늦을 수 있어)")
 
@@ -438,6 +474,30 @@ def propose_text(t: dict) -> str:
             f"일정에 추가하면 마감 알림이 오고, 질의응답 게시판에 네 글이 올라오면 제출로 처리돼.")
 
 
+def undated_text(t: dict) -> str:
+    src = "사진 공지라 글자를 읽어봤는데" if t.get("ocr") else "본문에서"
+    return (f"<b>📌 과제 공지 같은데 마감 날짜를 못 찾았어</b>\n"
+            f"📚 {esc(t['course'])}\n📝 {esc(t['name'])}\n"
+            f"({src} 날짜를 못 읽었어)\n<a href=\"{esc(t['url'])}\">공지 보기</a>\n"
+            f"과제가 맞으면 이렇게 보내줘: <code>/add {esc(t['course'].split()[0])} {esc(t['name'][:20])} 12/6 23:59</code>")
+
+
+def parse_add(text: str, now: float) -> dict | None:
+    """/add 과목 과제이름 12/6 [23:59]"""
+    m = re.match(r"^/add\s+(\S+)\s+(.+?)\s+(\d{1,2})[/.](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?\s*$", text)
+    if not m:
+        return None
+    course, name, mo, d, h, mi = m.groups()
+    year = datetime.fromtimestamp(now, KST).year
+    try:
+        dt = datetime(year, int(mo), int(d), int(h or 23), int(mi or 59), tzinfo=KST)
+    except ValueError:
+        return None
+    if dt.timestamp() < now - 60 * 86400:
+        dt = dt.replace(year=year + 1)
+    return {"course": course, "name": name, "deadline": int(dt.timestamp())}
+
+
 def fetch_items(cli: EclassClient, state: dict, tg: Telegram) -> list[Item]:
     """과제/동영상 + 게시판 과제 수집 → 캐시 저장. 새 게시판 과제 후보는 확인 버튼과 함께 전송."""
     items = cli.collect()
@@ -445,7 +505,10 @@ def fetch_items(cli: EclassClient, state: dict, tg: Telegram) -> list[Item]:
     try:
         for key in cli.scan_boards(bstate):
             t = bstate["tasks"][key]
-            tg.send(propose_text(t), buttons=[[("✅ 일정 추가", f"badd:{key}"), ("❌ 무시", f"bign:{key}")]])
+            if t["status"] == "undated":
+                tg.send(undated_text(t))
+            else:
+                tg.send(propose_text(t), buttons=[[("✅ 일정 추가", f"badd:{key}"), ("❌ 무시", f"bign:{key}")]])
     except Exception as e:  # 게시판 쪽 오류가 기본 알림을 막지 않게
         print(f"board scan error: {type(e).__name__}: {e}", file=sys.stderr)
     items = sorted(items + board_items(state), key=lambda i: i.deadline)

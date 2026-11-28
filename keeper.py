@@ -12,6 +12,21 @@ import main
 until = time.time() + int(os.environ.get("LOOP_UNTIL_MIN", "325")) * 60
 tg = main.Telegram(os.environ["TG_BOT_TOKEN"], os.environ["TG_CHAT_ID"])
 last_touch = 0.0
+last_ver_check = time.time()
+
+
+def code_updated() -> bool:
+    """main 브랜치에 새 커밋이 올라오면 루프를 끝내고 새 코드로 재시작 (always 단계가 다음 실행을 띄움)."""
+    import requests
+    repo, sha, tok = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_SHA"), os.environ.get("GH_TOKEN")
+    if not (repo and sha and tok):
+        return False
+    try:
+        r = requests.get(f"https://api.github.com/repos/{repo}/commits/main",
+                         headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github.sha"}, timeout=10)
+        return r.status_code == 200 and r.text.strip() != sha
+    except Exception:
+        return False
 
 
 def step(fn):
@@ -45,6 +60,11 @@ def weekly(state):
 
 while time.time() < until:
     t0 = time.time()
+    if time.time() - last_ver_check > 300:
+        last_ver_check = time.time()
+        if code_updated():
+            print("main 업데이트 감지 → 재시작")
+            break
     step(lambda st: main.run_check(tg, st))
     step(weekly)
     if time.time() - last_touch > 600:

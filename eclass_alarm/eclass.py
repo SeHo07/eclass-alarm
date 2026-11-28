@@ -415,20 +415,22 @@ class EclassClient:
 
     # ------------------------------------------------------------ 게시판 과제
     def scan_boards(self, bstate: dict, lookback_days: int = 60) -> list[str]:
-        """공지/자료실 새 글에서 과제 후보를 찾고, 질의응답 게시판으로 제출 여부를 갱신.
-        bstate = {"seen": [bwid...], "tasks": {key: {...}}}. 새 후보 key 목록을 반환."""
+        """공지/자료실 새 글(본문 + 이미지 OCR)에서 과제 후보를 찾고, 질의응답 게시판으로 제출 여부를 갱신.
+        bstate = {"seen2": [bwid...], "tasks": {key: {...}}, "log": [...]}. 새 후보 key 목록을 반환.
+        status: pending(확인 대기) / added / ignored / undated(과제 같은데 날짜를 못 읽음)"""
         from . import boards as B
 
         now = int(datetime.now(KST).timestamp())
         cutoff = datetime.fromtimestamp(now - lookback_days * 86400, KST).strftime("%Y-%m-%d")
-        seen = set(bstate.get("seen", []))
+        seen = set(bstate.get("seen2", []))
         tasks = bstate.setdefault("tasks", {})
+        log = bstate.setdefault("log", [])
         name = B.my_name(self.main_html, self.username)
         new: list[str] = []
         for cid, cname in self.courses().items():
             html = self.course_html.get(cid) or self.get("/course/view.php", id=cid)
             bds = B.course_boards(html)
-            for bcm, _bname, kind in bds:
+            for bcm, bname, kind in bds:
                 if kind != "notice":
                     continue
                 for row in B.parse_board_list(self.get("/mod/ubboard/view.php", id=bcm)):
@@ -438,22 +440,41 @@ class EclassClient:
                     if row["date"] < cutoff:
                         continue
                     art = B.parse_article(self.get("/mod/ubboard/article.php", id=bcm, bwid=row["bwid"]))
-                    if not art["posted"] or not B.is_task_article(art["title"], art["body"]):
+                    if not art["posted"]:
                         continue
-                    kws = B.title_keywords(art["body"])
-                    for n, c in enumerate(B.extract_deadlines(art["body"], art["posted"])):
-                        if c["deadline"] <= now:
-                            continue
+                    text = art["body"]
+                    ocr_used = False
+                    for src in art.get("images", [])[:4]:  # 사진으로만 공지하는 경우
+                        try:
+                            url = src if src.startswith("http") else BASE + src
+                            data = self.s.get(url, timeout=self.timeout).content
+                            t = B.ocr_image(data)
+                            if t.strip():
+                                text += "\n" + t
+                                ocr_used = True
+                        except Exception:
+                            pass
+                    url = f"{BASE}/mod/ubboard/article.php?id={bcm}&bwid={row['bwid']}"
+                    task_like = B.is_task_article(art["title"], text)
+                    found = [c for c in B.extract_deadlines(text, art["posted"]) if c["deadline"] > now] if task_like else []
+                    base = {"course": cname, "cid": cid, "name": art["title"] or row["title"], "posted": art["posted"],
+                            "keywords": B.title_keywords(text), "done": False, "url": url, "ocr": ocr_used}
+                    for n, c in enumerate(found):
                         key = f"b{row['bwid']}-{n}"
-                        tasks[key] = {
-                            "course": cname, "cid": cid, "name": art["title"] or row["title"],
-                            "deadline": c["deadline"], "snippet": c["snippet"], "posted": art["posted"],
-                            "keywords": kws, "status": "pending", "done": False,
-                            "url": f"{BASE}/mod/ubboard/article.php?id={bcm}&bwid={row['bwid']}",
-                        }
+                        if key in tasks:
+                            continue
+                        tasks[key] = {**base, "deadline": c["deadline"], "snippet": c["snippet"], "status": "pending"}
                         new.append(key)
+                    if task_like and not found and row["date"] >= datetime.fromtimestamp(now - 14 * 86400, KST).strftime("%Y-%m-%d"):
+                        key = f"b{row['bwid']}-u"
+                        if key not in tasks:  # 최근 2주 과제 글인데 마감을 못 읽음 → 직접 확인 요청
+                            tasks[key] = {**base, "deadline": 0, "snippet": "", "status": "undated"}
+                            new.append(key)
+                    result = (f"마감 {len(found)}개" if found else ("과제 같은데 날짜 못 읽음" if task_like else "과제 아님"))
+                    log.append({"course": cname, "board": bname, "title": art["title"] or row["title"],
+                                "date": row["date"], "result": result + (" (사진 OCR)" if ocr_used else ""), "url": url})
             # 제출 확인: 이 과목에 추적 중인 게시판 과제가 있으면 질의응답에서 내 글 찾기
-            active = [t for t in tasks.values() if t["cid"] == cid and t["status"] != "ignored"
+            active = [t for t in tasks.values() if t["cid"] == cid and t["status"] in ("pending", "added")
                       and t["deadline"] > now - 7 * 86400]
             if not active or not name:
                 continue
@@ -470,5 +491,6 @@ class EclassClient:
                     if rows[-1]["date"] and rows[-1]["date"] < oldest:
                         break
             B.judge_done(active, mine)
-        bstate["seen"] = sorted(seen)[-800:]
+        bstate["seen2"] = sorted(seen)[-1500:]
+        bstate["log"] = sorted(log, key=lambda x: x["date"])[-40:]
         return new
