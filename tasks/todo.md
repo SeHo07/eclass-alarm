@@ -16,6 +16,7 @@
 - [x] 날짜 형식 확대(2026.11.30, 11.30(월), 자정, 오후 6시 등) + 사진 공지 OCR(tesseract kor)
 - [x] /boards 판독 로그, /add /del /tasks 직접 관리, 날짜 못 읽은 과제 공지는 따로 알림
 - [x] keeper: main 갱신 감지 시 자동 재시작
+- [x] 오라클 서버(Osaka, E2.1.Micro)로 이전, GitHub keeper 중지
 - [ ] 실제 알림 1회 관찰 후 간격 조정
 
 ## 리뷰
