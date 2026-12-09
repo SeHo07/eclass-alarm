@@ -604,3 +604,33 @@ def test_eclass_hit_at_most_every_10min_and_backoff(monkeypatch):
     first = st2["retry_after"] - now
     main.collect(st2, FakeTG([]))
     assert st2["retry_after"] - now > first and main.need_refresh({**st2, "items": [], "fetched_at": 0}, now) is None
+
+
+def test_quick_check_marks_submitted(monkeypatch):
+    from dataclasses import asdict
+    now = main.time.time()
+    a = _item("111", 3000, now=int(now))
+    a.course = "공선대"
+    st = {"items": [asdict(a)], "fetched_at": now - 60}
+    hits = []
+
+    class Q:
+        main_html = '<a href="https://eclass.dongguk.edu/course/view.php?id=59348">교과\n공선대 - 7분반</a>'
+
+        def is_logged_in(self):
+            return True
+
+        def is_done_now(self, t, cmid, cid):
+            hits.append((t, cmid, cid))
+            return True
+
+        def export_cookies(self):
+            return {}
+
+    monkeypatch.setattr(main, "new_client", lambda st: Q())
+    monkeypatch.setattr(main, "save_session", lambda st, cli: None)
+    tg = FakeTG([])
+    main.quick_check(tg, st, now)
+    assert hits == [("assign", "111", "59348")] and st["items"][0]["done"] and "제출 확인" in tg.sent[0]
+    main.quick_check(tg, st, now)  # 이미 완료면 다시 안 엶
+    assert len(hits) == 1

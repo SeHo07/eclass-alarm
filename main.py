@@ -804,6 +804,44 @@ def remind_day_before(tg: Telegram, state: dict, items: list[Item], now: float) 
     state["reminded"] = {k: v for k, v in sent.items() if v > cutoff}
 
 
+QUICK_LIMIT = 5  # 한 번에 가볍게 확인할 최대 항목 수
+
+
+def quick_check(tg: Telegram, state: dict, now: float) -> None:
+    """마감 3시간 안 미완료 항목만 페이지 1장씩 열어 제출 여부 확인 (1분 간격, 로그인 세션 있을 때만)"""
+    if state.get("login_disabled") or state.get("awaiting_captcha") or now < state.get("retry_after", 0):
+        return
+    items = [i for i in (cached_items(state) or []) if not i.done
+             and 0 < i.deadline - now <= WINDOWS[-1][1] + ALERT_MARGIN][:QUICK_LIMIT]
+    if not items:
+        return
+    try:
+        cli = new_client(state)
+        if not cli.is_logged_in():
+            return  # 세션이 끊겼으면 10분 전체 확인 때 처리
+        courses = {v: k for k, v in parse_courses_safe(cli).items()}
+        done_now = []
+        for it in items:
+            if it.type == "board":
+                continue  # 게시판 과제는 [제출함] 버튼 또는 10분 확인으로
+            ok = cli.is_done_now(it.type, it.cmid, courses.get(it.course))
+            if ok:
+                done_now.append(it)
+        for it in done_now:
+            for d in state.get("items", []):
+                if d.get("cmid") == it.cmid:
+                    d["done"] = True
+            tg.send(f"✅ 제출 확인! 알림 껐어: {esc(it.course)} · {esc(it.name)}")
+        save_session(state, cli)
+    except Exception as e:
+        log_error(state, f"quick check: {type(e).__name__}: {e}")
+
+
+def parse_courses_safe(cli: EclassClient) -> dict[str, str]:
+    from eclass_alarm.eclass import parse_courses
+    return parse_courses(cli.main_html)
+
+
 def run_check(tg: Telegram, state: dict) -> None:
     pending: dict[str, dict] = {}
     handle_updates(tg, state, cached_items(state), pending)  # 명령어는 로그인 없이 캐시로 응답
@@ -825,6 +863,7 @@ def run_check(tg: Telegram, state: dict) -> None:
         print(f"refresh: {reason}")
         items = collect(state, tg, urgent=reason in ("마감 임박", "요청", "캐시 없음"))
     if items is None and soon and not state.get("awaiting_captcha"):
+        quick_check(tg, state, now)  # 10분 사이엔 임박 항목만 가볍게 확인
         items = cached_items(state)  # 이클래스를 안 열 때(10분 사이)나 장애 때도 알림은 마지막 목록 기준으로
     if items is None:
         return

@@ -370,6 +370,15 @@ class EclassClient:
     def get(self, path: str, **params) -> str:
         return self.s.get(f"{BASE}{path}", params=params, timeout=self.timeout).text
 
+    def is_done_now(self, item_type: str, cmid: str, course_id: str | None = None) -> bool | None:
+        """마감 임박 항목 하나만 가볍게 확인 (페이지 1장). 모르면 None"""
+        if item_type == "assign":
+            return parse_assign_view(self.get("/mod/assign/view.php", id=cmid)).get("submitted")
+        if course_id:  # 동영상·퀴즈 등: 강의실 페이지의 이수 표시
+            _, comp = parse_course_page(self.get("/course/view.php", id=course_id), "")
+            return comp.get(cmid)
+        return None
+
     def assignments(self) -> dict[str, list[dict]]:
         """과목별 과제 전체 + 제출 여부 + 마감 (완료 표시된 건 상세 조회 생략)"""
         out: dict[str, list[dict]] = {}
