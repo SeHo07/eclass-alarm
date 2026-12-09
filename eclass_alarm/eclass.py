@@ -261,9 +261,16 @@ def merge(page_items: list[Item], api_items: list[Item], completion: dict[str, b
 # ---------------------------------------------------------------- 네트워크 클라이언트
 
 class EclassClient:
-    def __init__(self, username: str, password: str, timeout: int = 20):
+    def __init__(self, username: str, password: str, timeout: tuple = (10, 45)):
+        from requests.adapters import HTTPAdapter
+        from urllib3.util.retry import Retry
+
         self.s = requests.Session()
         self.s.headers["User-Agent"] = UA
+        # 학교 서버가 잠깐 느리거나 끊길 때(새벽 점검 등) 자동 재시도: 2초, 4초, 8초 간격
+        retry = Retry(total=3, connect=3, read=3, backoff_factor=2,
+                      status_forcelist=(502, 503, 504), allowed_methods=None, raise_on_status=False)
+        self.s.mount("https://", HTTPAdapter(max_retries=retry))
         self.timeout = timeout
         self.username = username
         self.password = password

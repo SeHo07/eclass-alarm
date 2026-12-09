@@ -13,7 +13,10 @@ class Telegram:
         self.timeout = timeout
 
     def _call(self, method: str, **params):
-        r = requests.post(f"{self.base}/{method}", json=params, timeout=self.timeout + 30)
+        try:
+            r = requests.post(f"{self.base}/{method}", json=params, timeout=self.timeout + 30)
+        except requests.RequestException as e:  # 예외 메시지에 토큰이 든 URL이 섞이지 않게
+            raise RuntimeError(f"telegram {method} 네트워크 오류: {type(e).__name__}") from None
         data = r.json()
         if not data.get("ok"):
             raise RuntimeError(f"telegram {method} 실패: {data.get('description')}")

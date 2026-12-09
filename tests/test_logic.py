@@ -524,3 +524,35 @@ def test_no_captcha_loop_right_after_login(monkeypatch):
     tg2.ups = [{"update_id": 1, "message": {"chat": {"id": 1}, "text": "/debug"}}]
     main.handle_updates(tg2, st, None, {})
     assert "최근 오류" in tg2.sent[-1] and "세션 끊김" in tg2.sent[-1]
+
+
+def test_transient_errors_quiet_then_alert(monkeypatch):
+    calls = {"n": 0}
+
+    def boom(tg, state, urgent):
+        raise TimeoutError("x")
+    class Cli:
+        pass
+    monkeypatch.setattr(main, "get_client", lambda tg, st, urgent: (_ for _ in ()).throw(TimeoutError("Read timed out. url=/bot123:ABC-def/getUpdates")))
+    st, tg = {}, FakeTG([])
+    assert main.collect(st, tg) is None and tg.sent == []  # 첫 실패는 조용히
+    assert "bot***" in st["errlog"][-1] and "ABC" not in st["errlog"][-1]  # 토큰 가림
+    st["fail_since"] -= 2 * 3600  # 2시간째 실패
+    main.collect(st, tg)
+    assert len(tg.sent) == 1 and "접속이 안 돼" in tg.sent[0]
+    main.collect(st, tg)
+    assert len(tg.sent) == 1  # 6시간 안엔 다시 안 보냄
+
+
+def test_imminent_alert_uses_cache_when_eclass_down(monkeypatch):
+    from dataclasses import asdict
+    now = main.time.time()
+    it = _item("x", 3000, now=int(now))
+    st = {"items": [asdict(it)], "fetched_at": now - 4000}
+    monkeypatch.setattr(main, "collect", lambda st, tg, **k: None)
+    monkeypatch.setattr(main, "LOOP_SECONDS", 0)
+    tg = FakeTG([])
+    got = []
+    monkeypatch.setattr(main, "due_alerts", lambda items, acked, now: got.append([i.cmid for i in items]) or [])
+    main.run_check(tg, st)
+    assert got == [["x"]]  # 이클래스가 안 돼도 캐시로 알림 판단

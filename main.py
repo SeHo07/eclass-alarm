@@ -76,6 +76,7 @@ def help_text() -> str:
 
 def log_error(state: dict, msg: str) -> None:
     """최근 오류를 상태에 남겨서 /debug 로 폰에서 볼 수 있게"""
+    msg = re.sub(r"bot\d+:[\w-]+", "bot***", msg)  # 토큰 가리기
     print(msg, file=sys.stderr)
     log = state.setdefault("errlog", [])
     log.append(f"{datetime.now(KST):%m/%d %H:%M} {msg[:400]}")
@@ -540,6 +541,9 @@ def collect(state: dict, tg: Telegram, urgent: bool = True) -> list[Item] | None
         items = fetch_items(cli, state, tg)
         save_session(state, cli)
         state.pop("force_refresh", None)
+        if state.pop("fail_since", None) and state.get("last_error_notice", 0) > time.time() - 6 * 3600:
+            tg.send("✅ 이클래스 접속 다시 정상")
+            state["last_error_notice"] = 0
         return items
     except LoginError as e:  # 로그인 실패는 재시도하지 않는다 (계정 잠김 방지)
         print(f"login disabled: {e}", file=sys.stderr)
@@ -547,12 +551,14 @@ def collect(state: dict, tg: Telegram, urgent: bool = True) -> list[Item] | None
         tg.send(f"⛔ {esc(str(e))}\n계정 잠김을 막으려고 <b>자동 로그인을 멈췄어.</b> "
                 "로그인 문제가 해결되면 /relogin 을 보내줘.")
         return None
-    except Exception as e:  # 그 외 수집 오류는 6시간에 한 번만 알림
+    except Exception as e:  # 네트워크 오류 등: 잠깐이면 조용히, 1시간 넘게 계속되면 알림
         log_error(state, f"collect error: {type(e).__name__}: {e}")
-        last = state.get("last_error_notice", 0)
-        if time.time() - last > 6 * 3600:
-            tg.send(f"⚠️ 이클래스 수집 오류: {esc(str(e))[:300]}\n이 상태면 알림이 안 가니까 확인해줘.")
-            state["last_error_notice"] = time.time()
+        now = time.time()
+        since = state.setdefault("fail_since", now)
+        if now - since > 3600 and now - state.get("last_error_notice", 0) > 6 * 3600:
+            tg.send(f"⚠️ 이클래스에 {int((now - since) // 60)}분째 접속이 안 돼 (학교 서버 문제일 가능성).\n"
+                    "그동안은 마지막으로 확인한 목록 기준으로 알림을 보내. 제출 여부는 직접 확인해줘.")
+            state["last_error_notice"] = now
         return None
 
 
@@ -765,6 +771,8 @@ def run_check(tg: Telegram, state: dict) -> None:
     print(f"refresh: {reason}")
     was_forced = state.get("force_refresh")
     items = collect(state, tg, urgent=reason in ("마감 임박", "요청", "캐시 없음"))
+    if items is None and reason == "마감 임박" and not state.get("awaiting_captcha"):
+        items = cached_items(state)  # 이클래스가 안 될 때도 마감 알림은 마지막 목록 기준으로 계속
     if items is None:
         return
     if was_forced:
