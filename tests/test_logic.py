@@ -556,3 +556,19 @@ def test_imminent_alert_uses_cache_when_eclass_down(monkeypatch):
     monkeypatch.setattr(main, "due_alerts", lambda items, acked, now: got.append([i.cmid for i in items]) or [])
     main.run_check(tg, st)
     assert got == [["x"]]  # 이클래스가 안 돼도 캐시로 알림 판단
+
+
+def test_mark_done_button_stops_alerts():
+    now = main.time.time()
+    st = _undated_state(now)
+    t = st["boards"]["tasks"]["b7-u"]
+    t.update(deadline=int(now + 1800), status="added", via="email", addr="p@d.edu")
+    main.set_task_date(st, "b7-u", t["deadline"])
+    items = main.board_items(st)
+    assert [(i.cmid, l) for i, l, _ in main.due_alerts(items, {}, now)] == [("b7-u", 2)]
+    pending = {"b7-u:2": {"item": items[0], "msg": 5}}
+    tg = FakeTG([_cb(1, "bdone:b7-u")])
+    main.handle_updates(tg, st, None, pending)
+    assert not pending and t["done"] and t["manual_done"] and st["items"][0]["done"]
+    assert main.due_alerts(main.board_items(st), {}, now) == []
+    assert "메일 제출" in main.via_line({"via": "email", "addr": "p@d.edu"})

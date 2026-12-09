@@ -196,6 +196,22 @@ def title_keywords(body: str) -> list[str]:
     return keys
 
 
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def submit_via(text: str) -> dict:
+    """제출 방법 추정: email(메일 제출) / qna(질의응답 게시판) / unknown"""
+    addr = EMAIL_RE.search(text)
+    mail = re.search(r"(이|e[\s-]?)?메일|e-?mail|mail로|메일로", text, re.I)
+    qna = re.search(r"질의\s*응답|Q\s*&\s*A|게시판에\s*(올|업로드|제출)", text, re.I)
+    if (addr or mail) and re.search(r"제출|보내|송부|발송|첨부", text):
+        if not qna or (addr and text.find(addr.group(0)) < (qna.start() if qna else 10**9)):
+            return {"via": "email", "addr": addr.group(0) if addr else ""}
+    if qna:
+        return {"via": "qna", "addr": ""}
+    return {"via": "unknown", "addr": ""}
+
+
 def my_name(main_html: str, student_id: str) -> str | None:
     text = BeautifulSoup(main_html, "html.parser").get_text(" ")
     m = re.search(r"([가-힣A-Za-z]{2,10})\s*\(\s*" + re.escape(student_id) + r"\s*\)", text)
@@ -208,6 +224,8 @@ def judge_done(tasks: list[dict], my_posts: list[dict]) -> None:
     def day(ts):
         return datetime.fromtimestamp(ts, KST).strftime("%Y-%m-%d")
     used = set()
+    # 직접 '제출함' 누른 것, 메일 제출 과제는 게시판으로 판정하지 않음
+    tasks = [t for t in tasks if not t.get("manual_done") and t.get("via", "qna") != "email"]
     for t in sorted(tasks, key=lambda t: not t.get("keywords")):
         start = day(t["posted"])
         end = day(t["deadline"] + 3 * 86400)

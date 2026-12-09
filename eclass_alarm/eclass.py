@@ -465,7 +465,8 @@ class EclassClient:
                     task_like = B.is_task_article(art["title"], text)
                     found = [c for c in B.extract_deadlines(text, art["posted"]) if c["deadline"] > now] if task_like else []
                     base = {"course": cname, "cid": cid, "name": art["title"] or row["title"], "posted": art["posted"],
-                            "keywords": B.title_keywords(text), "done": False, "url": url, "ocr": ocr_used}
+                            "keywords": B.title_keywords(text), "done": False, "url": url, "ocr": ocr_used,
+                            **B.submit_via(text)}
                     for n, c in enumerate(found):
                         key = f"b{row['bwid']}-{n}"
                         if key in tasks:

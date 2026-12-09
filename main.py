@@ -50,6 +50,7 @@ COMMANDS = [
     ("boards", "최근 공지·자료실 판독 결과"),
     ("add", "직접 추가: /add 과목 과제명 12/6 23:59"),
     ("date", "날짜 지정: /date 키 12/6 23:59"),
+    ("done", "제출 완료 처리: /done 키 (메일 제출 등)"),
     ("del", "삭제: /del 키"),
     ("refresh", "지금 바로 이클래스 다시 확인"),
     ("pause", "알림 일시정지: /pause 3h, /pause 2d"),
@@ -196,6 +197,15 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
                     tg.edit(mid, undated_text(task, key), [[("📅 날짜 정하기", f"dpick:{key}")],
                                                            [("❌ 과제 아님 (빼기)", f"bign:{key}")]])
                 continue
+            if data.startswith("bdone:"):
+                key = data[6:]
+                t = mark_done(state, key)
+                tg.answer_callback(cb["id"], "제출 처리!" if t else "")
+                for pk in [k for k in pending if k.split(":")[0] == key]:  # 울리던 알림도 끔
+                    pending.pop(pk)
+                if t:
+                    tg.edit(cb["message"]["message_id"], f"✅ 제출함: {esc(t['course'])} · {esc(t['name'])}", [])
+                continue
             if data.startswith(("badd:", "bign:")):
                 key = data[5:]
                 t = state.get("boards", {}).get("tasks", {}).get(key)
@@ -271,6 +281,10 @@ def handle_updates(tg: Telegram, state: dict, items: list[Item] | None, pending:
                 cached.append(asdict(next(i for i in board_items(state) if i.cmid == key)))
                 state["items"] = sorted(cached, key=lambda d: d["deadline"])
                 tg.send(f"✅ 추가: {esc(t['course'])} · {esc(t['name'])} · {fmt_dt(t['deadline'])}\n지울 땐 <code>/del {key}</code>")
+        elif text.startswith("/done"):
+            key = text[5:].strip()
+            t = mark_done(state, key)
+            tg.send(f"✅ 제출함: {esc(t['course'])} · {esc(t['name'])}" if t else "형식: <code>/done 키</code> (키는 /tasks 에서 확인)")
         elif text in ("/debug", "로그"):
             log = state.get("errlog", [])
             info = [f"세션 저장: {'있음' if state.get('session') else '없음'}",
@@ -578,8 +592,28 @@ def propose_text(t: dict) -> str:
             f"🕐 {fmt_dt(t['deadline'])} 마감\n"
             f"💬 …{esc(t['snippet'])}\n"
             f"<a href=\"{esc(t['url'])}\">공지 보기</a>\n"
-            f"마감 3시간·1시간 전에 알림이 가고, 질의응답 게시판에 네 글이 올라오면 제출로 처리돼.\n"
-            f"과제가 아니면 아래 버튼으로 빼줘.")
+            f"{via_line(t)}\n"
+            f"마감 3시간·1시간 전에 알림이 가. 과제가 아니면 [빼기].")
+
+
+def via_line(t: dict) -> str:
+    if t.get("via") == "email":
+        to = f" (<code>{esc(t['addr'])}</code>)" if t.get("addr") else ""
+        return f"📮 <b>메일 제출</b>{to} — 자동 확인이 안 되니까 보내고 나면 <b>[✅ 제출함]</b> 눌러줘"
+    if t.get("via") == "qna":
+        return "📮 질의응답 게시판 제출 — 네 글이 올라오면 자동으로 제출 처리"
+    return "📮 제출 방법 불명확 — 내고 나면 [✅ 제출함] 눌러줘"
+
+
+def mark_done(state: dict, key: str) -> dict | None:
+    t = state.get("boards", {}).get("tasks", {}).get(key)
+    if not t:
+        return None
+    t.update(done=True, manual_done=True)
+    for d in state.get("items", []):
+        if d.get("cmid") == key:
+            d["done"] = True
+    return t
 
 
 def undated_text(t: dict, key: str = "") -> str:
@@ -604,8 +638,10 @@ def set_task_date(state: dict, key: str, ts: int) -> dict | None:
 def task_buttons(key: str, t: dict) -> list[list[tuple[str, str]]]:
     if t["status"] == "ignored":
         return [[("↩ 되돌리기", f"badd:{key}")]]
-    return [[("📅 날짜 " + ("변경" if t.get("deadline") else "정하기"), f"dpick:{key}"),
-             ("❌ 과제 아님 (빼기)", f"bign:{key}")]]
+    row = [("📅 날짜 " + ("변경" if t.get("deadline") else "정하기"), f"dpick:{key}")]
+    if not t.get("done"):
+        row.append(("✅ 제출함", f"bdone:{key}"))
+    return [row, [("❌ 과제 아님 (빼기)", f"bign:{key}")]]
 
 
 def send_task_cards(tg: Telegram, state: dict, now: float, removed: bool = False) -> None:
@@ -623,7 +659,7 @@ def send_task_cards(tg: Telegram, state: dict, now: float, removed: bool = False
         when = fmt_dt(t["deadline"]) if t["deadline"] else "❓ 날짜 모름"
         mark = "✅ 제출 확인됨" if t.get("done") else ""
         mid = tg.send(f"{'🗑' if removed else '📌'} <b>{esc(t['course'])}</b> · {esc(t['name'])}\n"
-                      f"🕐 {when} {mark}\n<a href=\"{esc(t['url'])}\">공지 보기</a>",
+                      f"🕐 {when} {mark}\n{via_line(t) if not t.get('done') else ''}\n<a href=\"{esc(t['url'])}\">공지 보기</a>",
                       buttons=task_buttons(k, t))
         state.setdefault("date_msgs", {})[str(mid)] = k
 
@@ -685,11 +721,12 @@ def fetch_items(cli: EclassClient, state: dict, tg: Telegram) -> list[Item]:
         for key in new_keys:
             t = bstate["tasks"][key]
             if t["status"] == "undated":
-                mid = tg.send(undated_text(t, key), buttons=[[("📅 날짜 정하기", f"dpick:{key}")],
-                                                             [("❌ 과제 아님 (빼기)", f"bign:{key}")]])
+                mid = tg.send(undated_text(t, key) + "\n" + via_line(t),
+                              buttons=[[("📅 날짜 정하기", f"dpick:{key}"), ("✅ 제출함", f"bdone:{key}")],
+                                       [("❌ 과제 아님 (빼기)", f"bign:{key}")]])
                 state.setdefault("date_msgs", {})[str(mid)] = key
             else:
-                tg.send(propose_text(t), buttons=[[("❌ 과제 아님 (빼기)", f"bign:{key}")]])
+                tg.send(propose_text(t), buttons=[[("✅ 제출함", f"bdone:{key}"), ("❌ 과제 아님 (빼기)", f"bign:{key}")]])
     except Exception as e:  # 게시판 쪽 오류가 기본 알림을 막지 않게
         log_error(state, f"board scan error: {type(e).__name__}: {e}")
     items = sorted(items + board_items(state), key=lambda i: i.deadline)
@@ -794,8 +831,10 @@ def run_check(tg: Telegram, state: dict) -> None:
                 if p["msg"]:
                     tg.delete(p["msg"])  # 이전 메시지 지우고 새로 보내서 다시 울리게
                 p["count"] += 1
-                p["msg"] = tg.send(alert_text(p["item"], p["title"], now, p["count"]),
-                                   buttons=[[("✅ 확인 (알림 끄기)", f"ack:{key}")]])
+                btns = [[("✅ 확인 (알림 끄기)", f"ack:{key}")]]
+                if p["item"].type == "board":
+                    btns[0].append(("📮 제출함", f"bdone:{p['item'].cmid}"))
+                p["msg"] = tg.send(alert_text(p["item"], p["title"], now, p["count"]), buttons=btns)
                 p["last"] = now
         handle_updates(tg, state, items, pending, wait=10)
         process_requests(tg, state)

@@ -136,3 +136,22 @@ def test_ocr_image_notice():
     img.save(buf, "PNG")
     text = B.ocr_image(buf.getvalue())
     assert _parse_kst("2026-12-06 23:59") in _d(text), text
+
+
+def test_submit_via():
+    assert B.submit_via("보고서는 hong@dongguk.edu 로 메일 제출해 주세요")["via"] == "email"
+    assert B.submit_via("보고서는 hong@dongguk.edu 로 메일 제출해 주세요")["addr"] == "hong@dongguk.edu"
+    assert B.submit_via("과제는 이메일로 보내주세요. 기한 12/10")["via"] == "email"
+    assert B.submit_via("[게시판]-[질의응답]란에 올려주세요")["via"] == "qna"
+    assert B.submit_via("과제 제출: 12/10까지")["via"] == "unknown"
+    # 질의응답 제출인데 문의용 메일 주소가 뒤에 있는 경우는 qna
+    assert B.submit_via("질의응답 게시판에 올려주세요. 문의는 prof@dongguk.edu 로 메일 주세요")["via"] == "qna"
+
+
+def test_judge_done_skips_email_and_manual():
+    mine = [{"title": "중간보고, 나의 아픔, 이세호", "date": "2026-11-21"}]
+    email = {"posted": P_MID, "deadline": _parse_kst("2026-11-22 23:59"), "keywords": ["중간보고"], "via": "email", "done": False}
+    manual = {"posted": P_MID, "deadline": _parse_kst("2026-11-22 23:59"), "keywords": ["없는단어"], "via": "qna",
+              "done": True, "manual_done": True}
+    B.judge_done([email, manual], mine)
+    assert email["done"] is False and manual["done"] is True  # 직접 누른 건 덮어쓰지 않음
