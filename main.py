@@ -555,6 +555,8 @@ def collect(state: dict, tg: Telegram, urgent: bool = True) -> list[Item] | None
         items = fetch_items(cli, state, tg)
         save_session(state, cli)
         state.pop("force_refresh", None)
+        state.pop("fail_count", None)
+        state.pop("retry_after", None)
         if state.pop("fail_since", None) and state.get("last_error_notice", 0) > time.time() - 6 * 3600:
             tg.send("✅ 이클래스 접속 다시 정상")
             state["last_error_notice"] = 0
@@ -569,6 +571,8 @@ def collect(state: dict, tg: Telegram, urgent: bool = True) -> list[Item] | None
         log_error(state, f"collect error: {type(e).__name__}: {e}")
         now = time.time()
         since = state.setdefault("fail_since", now)
+        n = state["fail_count"] = state.get("fail_count", 0) + 1
+        state["retry_after"] = now + min(1800, 60 * 2 ** n)  # 2분, 4분, 8분 … 최대 30분 간격
         if now - since > 3600 and now - state.get("last_error_notice", 0) > 6 * 3600:
             tg.send(f"⚠️ 이클래스에 {int((now - since) // 60)}분째 접속이 안 돼 (학교 서버 문제일 가능성).\n"
                     "그동안은 마지막으로 확인한 목록 기준으로 알림을 보내. 제출 여부는 직접 확인해줘.")
@@ -747,15 +751,23 @@ def need_refresh(state: dict, now: float) -> str | None:
         return None
     if state.get("force_refresh"):
         return "요청"
+    if now < state.get("retry_after", 0):  # 접속 실패 뒤엔 점점 길게 쉬었다가 재시도
+        return None
     items = cached_items(state)
     if items is None:
         return "캐시 없음"
     if now - state.get("fetched_at", 0) >= REFRESH_HOURS * 3600:
         return "정기 확인"
-    for it in items:  # 미완료 항목이 알림 구간(3시간 + 여유) 안에 있을 때만 10분 간격 확인
-        if not it.done and 0 < it.deadline - now <= WINDOWS[-1][1] + ALERT_MARGIN:
-            return "마감 임박"
+    if imminent(items, now) and now - state.get("fetched_at", 0) >= IMMINENT_REFRESH:
+        return "마감 임박"  # 마감 3시간 안 미완료가 있을 때도 이클래스 접속은 10분에 한 번
     return None
+
+
+IMMINENT_REFRESH = 600
+
+
+def imminent(items: list[Item] | None, now: float) -> bool:
+    return any(not it.done and 0 < it.deadline - now <= WINDOWS[-1][1] + ALERT_MARGIN for it in items or [])
 
 
 def due_alerts(items: list[Item], acked: dict, now: float) -> list[tuple[Item, int, str]]:
@@ -802,14 +814,18 @@ def run_check(tg: Telegram, state: dict) -> None:
         return
     remind_day_before(tg, state, cached_items(state) or [], now)
     reason = need_refresh(state, now)
-    if reason is None:
+    cached = cached_items(state)
+    soon = imminent(cached, now)
+    if reason is None and not soon:
         print("skip: 마감 임박 항목 없음, 로그인 안 함")
         return
-    print(f"refresh: {reason}")
     was_forced = state.get("force_refresh")
-    items = collect(state, tg, urgent=reason in ("마감 임박", "요청", "캐시 없음"))
-    if items is None and reason == "마감 임박" and not state.get("awaiting_captcha"):
-        items = cached_items(state)  # 이클래스가 안 될 때도 마감 알림은 마지막 목록 기준으로 계속
+    items = None
+    if reason:
+        print(f"refresh: {reason}")
+        items = collect(state, tg, urgent=reason in ("마감 임박", "요청", "캐시 없음"))
+    if items is None and soon and not state.get("awaiting_captcha"):
+        items = cached_items(state)  # 이클래스를 안 열 때(10분 사이)나 장애 때도 알림은 마지막 목록 기준으로
     if items is None:
         return
     if was_forced:

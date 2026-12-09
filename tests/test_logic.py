@@ -106,6 +106,9 @@ class FakeTG:
     def answer_callback(self, cid, text=""):
         pass
 
+    def delete(self, mid):
+        pass
+
 
 def test_handle_ack_button_and_word():
     now = 1_800_000_000
@@ -173,14 +176,15 @@ def test_run_check_skips_login(monkeypatch):
     from dataclasses import asdict
     called = []
     monkeypatch.setattr(main, "collect", lambda st, tg, **k: called.append(1) or [])
+    monkeypatch.setattr(main, "LOOP_SECONDS", 0)
     now = main.time.time()
     st = {"fetched_at": now, "items": [asdict(_item("a", 10 * 3600, now=int(now)))]}
     main.run_check(FakeTG([]), st)
     assert not called
     st["items"].append(asdict(_item("b", 3600, now=int(now))))
+    st["fetched_at"] = now - 700  # 마감 임박 + 10분 지남 → 이클래스 확인
     main.run_check(FakeTG([]), st)
     assert called
-
 
 ATT = """<table class="table table-bordered user_progress_table"><thead><tr><th></th><th>강의 자료</th><th>출석인정 요구시간</th><th>총 학습시간</th><th>출석</th><th>주차 출석</th></tr></thead><tbody>
 <tr><td class="text-center" rowspan="2">9주차</td><td class="text-center">1차시</td><td class="text-left">9주차 1차시 강의1</td><td class="text-center hidden-xs">50:00</td><td class="text-center">55:38<br>1회 열람</td><td class="text-center">▲</td><td class="text-center" rowspan="2">▲</td></tr>
@@ -572,3 +576,31 @@ def test_mark_done_button_stops_alerts():
     assert not pending and t["done"] and t["manual_done"] and st["items"][0]["done"]
     assert main.due_alerts(main.board_items(st), {}, now) == []
     assert "메일 제출" in main.via_line({"via": "email", "addr": "p@d.edu"})
+
+
+def test_eclass_hit_at_most_every_10min_and_backoff(monkeypatch):
+    from dataclasses import asdict
+    now = main.time.time()
+    it = _item("x", 3000, now=int(now))
+    st = {"items": [asdict(it)], "fetched_at": now - 120}
+    assert main.need_refresh(st, now) is None  # 2분 전에 확인했으면 이클래스 안 엶
+    st["fetched_at"] = now - 700
+    assert main.need_refresh(st, now) == "마감 임박"
+    # 그래도 알림 판단은 매분 캐시로 계속
+    calls = []
+    monkeypatch.setattr(main, "collect", lambda st, tg, **k: calls.append(1))
+    monkeypatch.setattr(main, "LOOP_SECONDS", 0)
+    got = []
+    monkeypatch.setattr(main, "due_alerts", lambda items, acked, now: got.append(len(items)) or [])
+    st["fetched_at"] = now - 60
+    main.run_check(FakeTG([]), st)
+    assert calls == [] and got == [1]
+    # 실패하면 점점 길게 쉼
+    monkeypatch.setattr(main, "get_client", lambda tg, st, urgent: (_ for _ in ()).throw(TimeoutError("t")))
+    monkeypatch.undo()
+    st2 = {}
+    monkeypatch.setattr(main, "get_client", lambda tg, st, urgent: (_ for _ in ()).throw(TimeoutError("t")))
+    main.collect(st2, FakeTG([]))
+    first = st2["retry_after"] - now
+    main.collect(st2, FakeTG([]))
+    assert st2["retry_after"] - now > first and main.need_refresh({**st2, "items": [], "fetched_at": 0}, now) is None
